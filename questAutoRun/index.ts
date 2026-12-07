@@ -2,7 +2,22 @@ import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
 import { findStoreLazy } from "@webpack";
 
-const QuestsStore = findStoreLazy("QuestsStore");
+// В актуальном Discord хранилище называется QuestStore (единственное число).
+// На старых сборках оно встречалось как QuestsStore — оставляем совместимость.
+const QuestStore = findStoreLazy("QuestStore");
+const LegacyQuestsStore = findStoreLazy("QuestsStore");
+
+function getQuestsMap(): Map<string, any> | undefined {
+    for (const store of [QuestStore, LegacyQuestsStore]) {
+        try {
+            const quests = (store as any)?.quests;
+            if (quests instanceof Map) return quests;
+        } catch {
+            // Это имя хранилища отсутствует в данной версии Discord — проверяем следующее.
+        }
+    }
+    return undefined;
+}
 
 const settings = definePluginSettings({
     command: {
@@ -86,7 +101,7 @@ function isQuestActive(q: any): boolean {
 }
 
 function getPendingQuests(): any[] {
-    const quests: Map<string, any> | undefined = QuestsStore?.quests;
+    const quests = getQuestsMap();
     if (!quests || quests.size === 0) return [];
     return [...quests.values()].filter(isQuestActive);
 }
@@ -95,7 +110,7 @@ function checkOnStartup() {
     if (startupChecked) return;
     if (!settings.store.rerunOnStart) return;
 
-    const size: number = QuestsStore?.quests?.size ?? 0;
+    const size = getQuestsMap()?.size ?? 0;
     if (size === 0) return;
 
     startupChecked = true;
@@ -150,7 +165,7 @@ function findTargets(): Target[] {
     // основной способ: по плиткам квестов + статус из стора
     document.querySelectorAll<HTMLElement>('[id^="quest-tile-"]').forEach(tile => {
         const questId = tile.id.replace("quest-tile-", "");
-        const quest = QuestsStore?.quests?.get?.(questId);
+        const quest = getQuestsMap()?.get(questId);
         if (!quest || !isQuestActive(quest)) return;
 
         const anchor = getTileAnchor(tile);
