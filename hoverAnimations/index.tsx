@@ -9,7 +9,7 @@ import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, SelectedChannelStore, UserStore } from "@webpack/common";
 
-import { CLICK_LIST, CLICK_PERF_LIST, type ClickSettings, startClickEffects, stopClickEffects } from "./clickEffects";
+import { CLICK_LIST, CLICK_PERF_LIST, type ClickSettings, refreshClickEffects, startClickEffects, stopClickEffects } from "./clickEffects";
 import { PARTICLE_LIST, type ParticleSettings, refreshParticles, startParticles, stopParticles } from "./particles";
 
 const STYLE_ID = "ha-hover-animations-style";
@@ -336,12 +336,17 @@ const cSlider = (description: string, markers: number[], def: number) => ({
 
 const settings = definePluginSettings({
     // ── защита от лагов ──
-    openLiteBig: cToggle("🛡 Большие окна (настройки) и страницы открываются лёгкой анимацией — только плавное появление, без масштаба/сдвига", true),
+    openLiteBig: cToggle("🛡 Большие окна и страницы используют лёгкое появление без масштаба и сдвига", true),
 
-    // ── эффекты при клике (по умолчанию ВКЛЮЧЕНЫ) ──
-    clickEnabled: cToggle("🖱 Эффекты при клике (частицы вылетают из места нажатия)", true),
-    clickPerformance: cSelect("Клик: нагрузка на ПК (экономный режим ограничивает частицы, FPS и разрешение)", CLICK_PERF_LIST, "eco"),
-    clickType: cSelect("Клик: эффект", CLICK_LIST, "sparks"),
+    // ── эффекты при клике (по умолчанию ВЫКЛЮЧЕНЫ, как в пользовательском конфиге) ──
+    clickEnabled: {
+        type: OptionType.BOOLEAN as const,
+        description: "🖱 Эффекты при клике (частицы в точке нажатия)",
+        default: false,
+        onChange: () => refreshClickEffects()
+    },
+    clickPerformance: cSelect("Клик: ограничение нагрузки (экономный режим снижает FPS и число частиц)", CLICK_PERF_LIST, "eco"),
+    clickType: cSelect("Клик: эффект", CLICK_LIST, "snow"),
     clickCount: cSlider("Клик: сколько частиц за один клик", [4, 8, 12, 20, 30, 50, 80], 12),
     clickSize: cSlider("Клик: размер частиц (%, 100 = обычный)", [50, 75, 100, 150, 200], 100),
     clickSpeed: cSlider("Клик: сила разлёта (%, 100 = обычная)", [50, 75, 100, 150, 200], 100),
@@ -369,11 +374,11 @@ const settings = definePluginSettings({
     // ── наведение ──
     hoverEnabled: toggle("Анимации при наведении", true),
     serverAnimation: select("Анимация для серверов (иконки слева)", SERVER_HOVER_LIST, "dock"),
-    dockRange: slider("Dock: радиус увеличения в пикселях (чем больше, тем больше соседей увеличивается)", [40, 60, 80, 100, 140, 200], 80),
+    dockRange: slider("Dock: радиус увеличения в пикселях", [40, 60, 80, 100, 140, 200], 60),
     dockSmooth: slider("Dock: плавность (1 = резко и отзывчиво, 5 = очень мягко и «тягуче»)", [1, 2, 3, 4, 5], 3),
     listAnimation: select("Анимация для остальных элементов (вкладки, контакты, голосовые, каналы...)", HOVER_LIST, "slide"),
-    hoverSpeed: slider("Скорость анимации при наведении (мс)", [100, 150, 200, 300, 400, 600, 800, 1000], 300),
-    hoverIntensity: slider("Сила анимации (10 = обычная, 20 = вдвое сильнее)", [3, 5, 10, 15, 20, 30], 10),
+    hoverSpeed: slider("Скорость анимации при наведении (мс)", [100, 150, 200, 250, 300, 400, 600], 220),
+    hoverIntensity: slider("Сила анимации (10 = обычная, 20 = вдвое сильнее)", [3, 5, 10, 12, 15, 20, 30], 12),
     glowColor: {
         type: OptionType.STRING as const,
         description: "Цвет свечения (для анимации «Свечение»), например #5865f2",
@@ -386,10 +391,10 @@ const settings = definePluginSettings({
     animateFriends: toggle("Анимировать: список друзей на странице «Друзья» (аватарка + ник вместе)", true),
     animateDms: toggle("Анимировать: вкладки слева (друзья, Nitro, магазин) и личные сообщения/контакты", true),
     animateVoice: toggle("Анимировать: участников в голосовых каналах", true),
-    animateChannels: toggle("Анимировать: каналы сервера", false),
-    animateMembers: toggle("Анимировать: список участников", false),
+    animateChannels: toggle("Анимировать: каналы сервера", true),
+    animateMembers: toggle("Анимировать: список участников", true),
     animateChatAvatars: toggle("Анимировать: аватарки в сообщениях чата (вместе с рамками)", false),
-    animateSettingsTabs: toggle("Анимировать: вкладки в настройках", false),
+    animateSettingsTabs: toggle("Анимировать: вкладки в настройках", true),
     animateButtons: toggle("Анимировать: кнопки (панель сверху, панель пользователя)", false),
 
     // ── серверы ──
@@ -398,13 +403,13 @@ const settings = definePluginSettings({
     // ── анимации сообщений (только в открытом чате) ──
     messageEnabled: toggle("Анимации новых сообщений (только в открытом чате: ЛС, группа или сервер)", true),
     messageAnimation: select("Анимация сообщения", MESSAGE_LIST, "slideRight"),
-    messageSpeed: slider("Скорость анимации сообщения (мс)", [150, 250, 350, 500, 700], 350),
+    messageSpeed: slider("Скорость анимации сообщения (мс)", [150, 200, 250, 300, 400, 500], 300),
     messageOwn: toggle("Анимировать и мои сообщения", true),
 
-    // ── анимации открытия (по умолчанию выключены) ──
-    openEnabled: toggle("Анимации при открытии окон", false),
-    openAnimation: select("Анимация открытия", OPEN_LIST, "zoom"),
-    openSpeed: slider("Скорость анимации открытия (мс)", [100, 150, 250, 350, 500, 800], 300),
+    // ── анимации открытия ──
+    openEnabled: toggle("Анимации при открытии окон", true),
+    openAnimation: select("Анимация открытия", OPEN_LIST, "flip"),
+    openSpeed: slider("Скорость анимации открытия (мс)", [100, 150, 200, 250, 300, 400, 500, 800], 300),
     openModals: toggle("Открытие: диалоговые окна", true),
     openSettingsWindow: toggle("Открытие: окно настроек", true),
     openPopouts: toggle("Открытие: всплывающие окна (профиль и т.д.)", true),
@@ -412,7 +417,7 @@ const settings = definePluginSettings({
     openPages: toggle("Открытие: страницы при переключении (сервер / друзья / ЛС)", true),
 
     // ── частицы: зимняя обнова (по умолчанию ВЫКЛЮЧЕНЫ) ──
-    particlesEnabled: pToggle("❄ Частицы поверх Discord (снег, листья, дождь и т.д.)", false),
+    particlesEnabled: pToggle("❄ Фоновые частицы поверх Discord (по умолчанию выключены)", false),
     particleType: pSelect("Частицы: тип", PARTICLE_LIST, "snow"),
     particleCount: pSlider("Частицы: количество", [20, 40, 80, 120, 200, 300, 500], 80),
     particleSpeed: pSlider("Частицы: скорость (%, 100 = обычная)", [25, 50, 75, 100, 150, 200], 100),
@@ -445,9 +450,9 @@ const settings = definePluginSettings({
     // ── частицы: производительность ──
     particleDetail: pSelect("Частицы: чёткость картинки (ниже = меньше нагрузка)", [
         ["low", "Экономно"],
-        ["normal", "Обычная (рекомендуется)"],
+        ["normal", "Обычная"],
         ["high", "Максимальная (грузит сильнее)"]
-    ], "normal"),
+    ], "low"),
     particlePauseBlur: pToggle("Частицы: ставить на паузу, пока окно Discord не в фокусе (например, когда ты в игре)", true),
     particleAuto: pToggle("Частицы: автоматически уменьшать количество, если начинает тормозить", true)
 });
@@ -707,20 +712,27 @@ const CELL_STOP = '[data-list-id="guildsnav"], nav, [class*="scroller"]';
 let originsDirty = true; // нужно ли заново замерить центры иконок
 let needsMeasure = true; // нужно ли заново замерить положение ячеек для Dock
 
+// Храним только узлы, размеченные самим плагином. Так повторная разметка не сканирует весь Discord DOM.
+const trackedAttrs = new Map<string, Set<HTMLElement>>();
+let taggedCells = new Set<HTMLElement>();
+
 function syncAttr(attr: string, wanted: Set<HTMLElement>): boolean {
     let changed = false;
-    document.querySelectorAll<HTMLElement>(`[${attr}]`).forEach(el => {
+    const previous = trackedAttrs.get(attr) ?? new Set<HTMLElement>();
+    for (const el of previous) {
         if (!wanted.has(el)) {
             el.removeAttribute(attr);
+            if (attr === "data-ha-mover") el.style.transformOrigin = "";
             changed = true;
         }
-    });
-    wanted.forEach(el => {
+    }
+    for (const el of wanted) {
         if (!el.hasAttribute(attr)) {
             el.setAttribute(attr, "");
             changed = true;
         }
-    });
+    }
+    trackedAttrs.set(attr, wanted);
     return changed;
 }
 
@@ -779,18 +791,37 @@ function getMovers(cell: HTMLElement): HTMLElement[] {
 // Размечает ячейки серверов (data-ha-cell), обёртки над ними (data-ha-wrap, с них снимается обрезка)
 // и двигающиеся элементы (data-ha-mover). Возвращает true, если разметка изменилась.
 function tagCells(): boolean {
+    const list = document.querySelector<HTMLElement>('[data-list-id="guildsnav"]');
+    if (!list) {
+        taggedCells = new Set();
+        const a = syncAttr("data-ha-cell", new Set());
+        const b = syncAttr("data-ha-wrap", new Set());
+        const c = syncAttr("data-ha-mover", new Set());
+        const d = syncAttr("data-ha-static", new Set());
+        const e = syncAttr("data-ha-pill", new Set());
+        return a || b || c || d || e;
+    }
+
+    const items = Array.from(list.querySelectorAll<HTMLElement>(GUILD_ITEM));
+    const descendantCounts = new Map<HTMLElement, number>();
+    for (const item of items) {
+        let parent = item.parentElement;
+        for (let i = 0; i < 14 && parent && !parent.matches(CELL_STOP); i++, parent = parent.parentElement) {
+            descendantCounts.set(parent, (descendantCounts.get(parent) ?? 0) + 1);
+        }
+    }
+
     const cells = new Set<HTMLElement>();
     const wraps = new Set<HTMLElement>();
-
-    document.querySelectorAll<HTMLElement>(GUILD_ITEM).forEach(item => {
+    for (const item of items) {
         let cell = item;
         for (let i = 0; i < 14; i++) {
             const parent = cell.parentElement;
-            if (!parent || parent.matches(CELL_STOP) || parent.querySelectorAll(GUILD_ITEM).length > 1) break;
+            if (!parent || parent.matches(CELL_STOP) || (descendantCounts.get(parent) ?? 0) > 1) break;
             cell = parent;
         }
         cells.add(cell);
-    });
+    }
 
     cells.forEach(cell => {
         let parent = cell.parentElement;
@@ -813,11 +844,11 @@ function tagCells(): boolean {
         if (pill) {
             pills.add(pill);
             if (isStatic(pill)) statics.add(pill);
-            // обёртки пилюли внутри ячейки: снимаем обрезку, чтобы пилюля не пряталась
             for (let p = pill.parentElement; p && p !== cell; p = p.parentElement) wraps.add(p);
         }
     });
 
+    taggedCells = cells;
     const a = syncAttr("data-ha-cell", cells);
     const b = syncAttr("data-ha-wrap", wraps);
     const c = syncAttr("data-ha-mover", movers);
@@ -825,16 +856,21 @@ function tagCells(): boolean {
     const e = syncAttr("data-ha-pill", pills);
     return a || b || c || d || e;
 }
-
 function untagCells(): void {
-    document.querySelectorAll<HTMLElement>("[data-ha-mover]").forEach(el => {
+    for (const el of trackedAttrs.get("data-ha-mover") ?? []) {
         el.style.transformOrigin = "";
-    });
+        el.style.transform = "";
+        el.style.zIndex = "";
+        el.style.willChange = "";
+        if (prepared.get(el)) el.style.position = "";
+        prepared.delete(el);
+    }
     syncAttr("data-ha-cell", new Set());
     syncAttr("data-ha-wrap", new Set());
     syncAttr("data-ha-mover", new Set());
     syncAttr("data-ha-static", new Set());
     syncAttr("data-ha-pill", new Set());
+    taggedCells.clear();
 }
 
 // Точка, вокруг которой увеличивается иконка, — ровно центр самой иконки (а не центр обёртки, у которой
@@ -843,12 +879,12 @@ function untagCells(): void {
 // Возвращает true, если замер выполнен.
 function fixOrigins(): boolean {
     // во время наведения/Dock прямоугольники искажены transform-ом — повторим позже
-    if (dockStates.some(st => st.active) || document.querySelector("[data-ha-cell]:hover")) return false;
+    if (dockStates.some(st => st.active) || Array.from(taggedCells).some(cell => cell.matches(":hover"))) return false;
 
     const rects: { child: HTMLElement; cx: number; cy: number; }[] = [];
 
     // сначала читаем всё, потом пишем — чтобы не провоцировать лишние пересчёты вёрстки
-    document.querySelectorAll<HTMLElement>("[data-ha-cell]").forEach(cell => {
+    taggedCells.forEach(cell => {
         const item = cellItem(cell);
         if (!item) return;
         const ir = item.getBoundingClientRect();
@@ -931,18 +967,24 @@ function fullRelease(kid: HTMLElement): void {
     prepared.delete(kid);
 }
 
-// Подготовка иконок ДО движения: сначала все чтения (getComputedStyle), потом все записи — так браузер не
-// пересчитывает стили заново после каждой иконки (раньше это происходило прямо в кадре анимации).
-function promoteAll(): void {
-    const todo: HTMLElement[] = [];
-    for (const st of dockStates) for (const kid of st.kids) if (!prepared.has(kid)) todo.push(kid);
-    if (!todo.length) return;
-    const flags = todo.map(isStatic);
-    todo.forEach((kid, i) => {
-        if (flags[i]) kid.style.position = "relative"; // нужно, чтобы сработал z-index (у absolute-значков не трогаем)
-        kid.style.willChange = "transform";            // отдельный слой: масштаб не перерисовывает иконку каждый кадр
-        prepared.set(kid, flags[i]);
-    });
+// Слой создаётся только для детей конкретной анимируемой ячейки; весь список серверов заранее не продвигаем.
+function promoteKid(kid: HTMLElement): void {
+    if (prepared.has(kid)) return;
+    const wasStatic = isStatic(kid);
+    if (wasStatic) kid.style.position = "relative";
+    kid.style.willChange = "transform";
+    prepared.set(kid, wasStatic);
+}
+
+function promoteState(st: DockState): void {
+    for (const kid of st.kids) promoteKid(kid);
+}
+
+// Заранее готовим только иконки в зоне действия Dock (не весь список серверов).
+function promoteNear(radius: number): void {
+    for (const st of dockStates) {
+        if (Math.abs(st.center - dockY) < radius * 4) promoteState(st);
+    }
 }
 
 function demoteAll(): void {
@@ -976,7 +1018,7 @@ function dockShift(T: number, R: number): number {
 function measureDock(): void {
     // все чтения подряд, без записи стилей между ними
     const next = new Map<HTMLElement, DockState>();
-    document.querySelectorAll<HTMLElement>("[data-ha-cell]").forEach(cell => {
+    taggedCells.forEach(cell => {
         const r = cell.getBoundingClientRect();
         const st = dockMap.get(cell) ?? { cell, kids: [], center: 0, s: 1, y: 0, vs: 0, vy: 0, key: "", active: false, badges: [], z: 0 };
         st.center = r.top + r.height / 2;
@@ -1022,10 +1064,11 @@ function writeState(st: DockState): void {
     const zChanged = zn !== st.z || !st.active;
     st.z = zn;
 
+    // Подготавливаем только детей изменяемой ячейки, а не все серверы сразу.
+    promoteState(st);
     for (let i = 0; i < st.kids.length; i++) {
         const kid = st.kids[i];
         const style = kid.style;
-        if (!prepared.has(kid)) promoteAll(); // запасной вариант: иконка появилась уже после подготовки
         style.transform = transform;
         if (zChanged) style.zIndex = String(st.badges[i] ? zn + 1 : zn); // значки рисуются выше своей иконки
     }
@@ -1034,15 +1077,22 @@ function writeState(st: DockState): void {
 
 function dockFrame(time: number): void {
     dockRaf = 0;
+    if (document.hidden) {
+        dockHover = false;
+        dockLast = 0;
+        resetDock();
+        return;
+    }
     if (!dockActive()) return;
 
+    const s = settings.store;
     if (needsMeasure) {
         measureDock();
         needsMeasure = false;
-        if (dockHover) promoteAll(); // слои создаём заранее, до начала движения
+        if (dockHover) promoteNear(s.dockRange); // заранее готовим только соседние с курсором иконки
     }
 
-    const s = settings.store;
+
     const R = s.dockRange;
     const extra = 0.4 * (s.hoverIntensity / 10);
 
@@ -1089,6 +1139,9 @@ function dockFrame(time: number): void {
             moving = true;
         }
         writeState(st);
+        if (dockHover && !st.active && Math.abs(st.center - dockY) >= R * 4) {
+            for (const kid of st.kids) if (prepared.has(kid)) fullRelease(kid);
+        }
     }
 
     if (moving) dockRaf = requestAnimationFrame(dockFrame);
@@ -1169,12 +1222,13 @@ let observedList: Element | null = null;
 let retagTimer: number | undefined;
 
 function retag(): void {
-    if (tagCells()) {
-        originsDirty = true;
-        needsMeasure = true;
-        if (dockHover) scheduleDock();
-    }
-    if (originsDirty && fixOrigins()) originsDirty = false;
+    // MutationObserver срабатывает и при перестановке уже размеченных серверов: состав узлов не меняется,
+    // но их координаты меняются. Поэтому после любого изменения списка пересчитываем геометрию.
+    tagCells();
+    originsDirty = true;
+    needsMeasure = true;
+    if (dockHover) scheduleDock();
+    if (fixOrigins()) originsDirty = false;
 }
 
 function scheduleRetag(): void {
@@ -1193,8 +1247,8 @@ function stopObserver(): void {
     retagTimer = undefined;
 }
 
-// Раз в секунду — только дешёвая проверка «тот ли это список серверов». Разметка (она ходит по всему документу)
-// пересчитывается только когда в самом списке серверов что-то изменилось.
+// Раз в полторы секунды проверяем только наличие списка серверов. Сама разметка пересчитывается
+// только при изменениях внутри этого списка, а не при изменениях всего Discord DOM.
 function tick(): void {
     if (document.hidden) return; // окно свёрнуто — ничего не проверяем
     const list = document.querySelector('[data-list-id="guildsnav"]');
@@ -1210,6 +1264,23 @@ function tick(): void {
         if (fixOrigins()) originsDirty = false;
     }
     syncDock();
+}
+
+function onVisibilityChange(): void {
+    if (document.hidden) {
+        if (tagTimer !== undefined) window.clearInterval(tagTimer);
+        tagTimer = undefined;
+        stopObserver();
+        if (dockRaf) cancelAnimationFrame(dockRaf);
+        dockRaf = 0;
+        dockHover = false;
+        originsDirty = true;
+        needsMeasure = true;
+        resetDock();
+        return;
+    }
+    tick();
+    if (tagTimer === undefined) tagTimer = window.setInterval(tick, 1500);
 }
 
 // ───────────────────────────── анимация при переключении страниц ─────────────────────────────
@@ -1310,7 +1381,7 @@ function onAnyScroll(): void {
 
 export default definePlugin({
     name: "HoverAnimations",
-    description: "Анимации при наведении на серверы/контакты/вкладки, анимации новых сообщений, анимации открытия окон, эффекты-частицы при клике (искры, звёздочки, сердечки, конфетти и др. — включены по умолчанию) и фоновые частицы поверх Discord: снег, листья, дождь, светлячки (фоновые по умолчанию выключены)",
+    description: "Плавные анимации наведения, новых сообщений и открытия окон. Фоновые и кликовые частицы выключены по умолчанию.",
     authors: [{ name: "You", id: 0n }],
     settings,
 
@@ -1320,8 +1391,11 @@ export default definePlugin({
         document.head.appendChild(styleEl);
         updateStyle();
 
-        tick();
-        tagTimer = window.setInterval(tick, 1000);
+        if (!document.hidden) {
+            tick();
+            tagTimer = window.setInterval(tick, 1500);
+        }
+        document.addEventListener("visibilitychange", onVisibilityChange);
 
         FluxDispatcher.subscribe("CHANNEL_SELECT", onNavigate);
         FluxDispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
@@ -1336,6 +1410,7 @@ export default definePlugin({
         stopClickEffects();
         FluxDispatcher.unsubscribe("CHANNEL_SELECT", onNavigate);
         FluxDispatcher.unsubscribe("MESSAGE_CREATE", onMessageCreate);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
         document.removeEventListener("scroll", onAnyScroll, true);
         if (scrollingTimer !== undefined) window.clearTimeout(scrollingTimer);
         scrollingTimer = undefined;

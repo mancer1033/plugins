@@ -1,6 +1,6 @@
 /*
  * Частицы для HoverAnimations («зимняя обнова»):
- * снег, снежинки, осенние листья, сакура, дождь, светлячки, звёзды, пузырьки, конфетти, сердечки, искры.
+ * снег, снежинки, осенние листья, сакура, светлячки, звёзды, пузырьки, конфетти, сердечки, искры.
  *
  * Рисуется на одном прозрачном <canvas> поверх Discord (клики проходят сквозь него).
  * Спрайты частиц рисуются один раз и кэшируются, поэтому нагрузка маленькая.
@@ -30,7 +30,6 @@ export const PARTICLE_LIST: [string, string][] = [
     ["snowflakes", "❅ Снежинки (кристаллы)"],
     ["autumn", "🍂 Осенние листья"],
     ["sakura", "🌸 Лепестки сакуры"],
-    ["rain", "🌧 Дождь"],
     ["fireflies", "✨ Светлячки"],
     ["stars", "⭐ Звёздная пыль"],
     ["bubbles", "○ Пузырьки"],
@@ -128,18 +127,7 @@ const drawPetal: DrawFn = (c, s, color) => {
     c.fill();
 };
 
-const drawDrop: DrawFn = (c, s, color) => {
-    const g = c.createLinearGradient(0, -s, 0, s);
-    g.addColorStop(0, rgba(color, 0));
-    g.addColorStop(1, rgba(color, 1));
-    c.strokeStyle = g;
-    c.lineWidth = Math.max(1, s / 8);
-    c.lineCap = "round";
-    c.beginPath();
-    c.moveTo(0, -s);
-    c.lineTo(0, s);
-    c.stroke();
-};
+
 
 const drawFirefly: DrawFn = (c, s, color) => {
     const g = c.createRadialGradient(0, 0, 0, 0, 0, s);
@@ -225,7 +213,6 @@ export interface Kind {
     alpha: [number, number];
     draw: DrawFn;
     flip?: boolean;           // «кувыркается» (листья, лепестки, конфетти)
-    align?: boolean;          // поворачивается по направлению движения (дождь)
     flicker?: boolean;
     blink?: boolean;          // плавно загорается и гаснет
     twinkle?: boolean;        // мерцает
@@ -248,10 +235,6 @@ export const KINDS: Record<string, Kind> = {
     sakura: {
         palette: ["#ffc0d3", "#ffb3c8", "#ffd1dc", "#ff9fb8", "#ffe0ea"], motion: "fall", vy: [32, 75],
         size: [4, 8], swing: [25, 60], spin: [-2, 2], alpha: [0.8, 1], draw: drawPetal, flip: true
-    },
-    rain: {
-        palette: ["#9ec9ff"], motion: "fall", vy: [600, 1100], size: [8, 16], swing: [0, 0], spin: [0, 0],
-        alpha: [0.25, 0.55], draw: drawDrop, align: true, windMul: 2
     },
     fireflies: {
         palette: ["#d8ff6b", "#f4ff8a", "#b6ff7a"], motion: "wander", vy: [-10, 10], size: [3, 7], swing: [0, 0],
@@ -489,7 +472,7 @@ function frame(now: number): void {
     const sp = Math.max(0.05, S.speed / 100);
     const windPx = S.wind * 1.2 * (kind.windMul ?? 1);
     const opacity = S.opacity / 100;
-    const kindTransform = !!(kind.flip || kind.align);
+    const kindTransform = !!kind.flip;
     const fadeStep = dt * 2; // полное появление/исчезновение ≈ 0.5 с
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -549,7 +532,7 @@ function frame(now: number): void {
 
         if (kindTransform || p.vr !== 0) {
             // поворот / кувырок / наклон
-            const rot = kind.align ? Math.atan2(-windPx, p.vy) : p.rot;
+            const rot = p.rot;
             const cos = Math.cos(rot) * scale;
             const sin = Math.sin(rot) * scale;
             const fy = kind.flip ? Math.cos(p.phase * 1.7 + p.size) : 1;
@@ -624,16 +607,34 @@ function onResize(): void {
 }
 
 /** Перечитать настройки и применить (вызывается при любом изменении настроек частиц). */
+function syncListeners(enabled: boolean): void {
+    if (enabled && !listening) {
+        window.addEventListener("resize", onResize, { passive: true });
+        window.addEventListener("blur", syncRun);
+        window.addEventListener("focus", syncRun);
+        document.addEventListener("visibilitychange", syncRun);
+        listening = true;
+    } else if (!enabled && listening) {
+        window.removeEventListener("resize", onResize);
+        window.removeEventListener("blur", syncRun);
+        window.removeEventListener("focus", syncRun);
+        document.removeEventListener("visibilitychange", syncRun);
+        listening = false;
+    }
+}
+
 export function refreshParticles(): void {
     if (!getSettings) return;
     const S = getSettings();
     cur = S;
 
     if (!S.enabled) {
+        syncListeners(false);
         halt();
         return;
     }
 
+    syncListeners(true);
     ensureCanvas(S);
     resize(S);
     rebuild(S);
@@ -643,24 +644,11 @@ export function refreshParticles(): void {
 
 export function startParticles(getter: () => ParticleSettings): void {
     getSettings = getter;
-    if (!listening) {
-        window.addEventListener("resize", onResize);
-        window.addEventListener("blur", syncRun);
-        window.addEventListener("focus", syncRun);
-        document.addEventListener("visibilitychange", syncRun);
-        listening = true;
-    }
     refreshParticles();
 }
 
 export function stopParticles(): void {
-    if (listening) {
-        window.removeEventListener("resize", onResize);
-        window.removeEventListener("blur", syncRun);
-        window.removeEventListener("focus", syncRun);
-        document.removeEventListener("visibilitychange", syncRun);
-        listening = false;
-    }
+    syncListeners(false);
     halt();
     getSettings = null;
     cur = null;

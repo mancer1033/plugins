@@ -417,26 +417,39 @@ function onPointerDown(e: PointerEvent): void {
     burst(e.clientX, e.clientY, S);
 }
 
+function clearBursts(): void {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    for (const burst of bursts) burst.cv.remove();
+    bursts.length = 0;
+    document.querySelectorAll(`canvas.${CANVAS_CLASS}`).forEach(c => c.remove());
+    load = 1;
+    costAvg = 0;
+}
+
+/** Подключает глобальный обработчик только пока кликовые эффекты реально включены. */
+export function refreshClickEffects(): void {
+    const enabled = !!getSettings?.().enabled;
+    if (enabled && !listening) {
+        window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+        listening = true;
+    } else if (!enabled) {
+        if (listening) window.removeEventListener("pointerdown", onPointerDown, true);
+        listening = false;
+        clearBursts();
+        sprites.clear();
+    }
+}
+
 export function startClickEffects(getter: () => ClickSettings): void {
     getSettings = getter;
-    if (listening) return;
-    // capture: ловим клик, даже если Discord потом останавливает событие; passive: ничего не блокируем
-    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
-    listening = true;
+    refreshClickEffects();
 }
 
 export function stopClickEffects(): void {
-    if (listening) {
-        window.removeEventListener("pointerdown", onPointerDown, true);
-        listening = false;
-    }
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    bursts.forEach(b => b.cv.remove());
-    bursts.length = 0;
-    document.querySelectorAll(`canvas.${CANVAS_CLASS}`).forEach(c => c.remove());
+    if (listening) window.removeEventListener("pointerdown", onPointerDown, true);
+    listening = false;
+    clearBursts();
     sprites.clear();
-    load = 1;
-    costAvg = 0;
     getSettings = null;
 }
