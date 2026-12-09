@@ -2,9 +2,9 @@ import { wormAudio } from "./audio";
 import { settings } from "./settings";
 import { CHEVRON_DOWN, wormSvg } from "./styles";
 
-const COLS = 18;
-const ROWS = 18;
-const CELL = 15;
+const COLS = 22;
+const ROWS = 22;
+const CELL = 12;
 const SIZE = COLS * CELL;
 
 type Vec = { x: number; y: number; };
@@ -46,7 +46,7 @@ class WormPhone {
     private prev: Vec[] = [];
     private dir: Vec = RIGHT;
     private queue: Vec[] = [];
-    private apple: Vec = { x: 0, y: 0 };
+    private apples: Vec[] = [];
     private score = 0;
     private best = 0;
     private newRecord = false;
@@ -121,6 +121,10 @@ class WormPhone {
         cv.height = SIZE * dpr;
         this.g = cv.getContext("2d")!;
         this.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        cv.style.width = `${SIZE}px`;
+        cv.style.height = `${SIZE}px`;
+        this.board.style.width = `${SIZE}px`;
+        this.board.style.height = `${SIZE}px`;
 
         // Фон не должен реагировать вообще: гасим всё, что долетает до подложки
         const swallow = (e: Event) => e.stopPropagation();
@@ -246,8 +250,16 @@ class WormPhone {
         const last = this.queue.length ? this.queue[this.queue.length - 1] : this.dir;
         if (same(dir, last) || opposite(dir, last)) return;
         if (this.queue.length < 2) {
+            const wasEmpty = this.queue.length === 0;
             this.queue.push(dir);
             wormAudio.sfx("turn");
+            // Если визуально червячок уже доехал до клетки — поворачиваем сразу, не ждём следующего такта
+            const now = performance.now();
+            if (wasEmpty && this.state === "running" && now - this.lastTick >= this.tickMs * 0.6) {
+                this.tick();
+                this.lastTick = now;
+                this.holdT = 0;
+            }
         }
     }
 
@@ -264,7 +276,8 @@ class WormPhone {
         this.newRecord = false;
         this.holdT = 1;
         this.state = "idle";
-        this.spawnApple();
+        this.apples = [];
+        this.fillApples();
         this.updateHud();
         this.showMsg("Червячок", "Нажми ↑ ↓ ← → или W A S D,<br>чтобы начать");
     }
@@ -295,14 +308,21 @@ class WormPhone {
         wormAudio.sfx("pause");
     }
 
-    private spawnApple() {
-        const taken = new Set(this.snake.map(s => s.y * COLS + s.x));
+    /** Сколько яблок должно лежать на поле: 1, +1 за каждые 10 очков, максимум 11 (на 100 очках). */
+    private targetApples() {
+        return 1 + Math.min(10, Math.floor(this.score / 10));
+    }
+
+    private fillApples() {
+        const taken = new Set([...this.snake, ...this.apples].map(s => s.y * COLS + s.x));
         const free: number[] = [];
         for (let i = 0; i < COLS * ROWS; i++) if (!taken.has(i)) free.push(i);
-        if (!free.length) return false;
-        const i = free[Math.floor(Math.random() * free.length)];
-        this.apple = { x: i % COLS, y: Math.floor(i / COLS) };
-        return true;
+        while (this.apples.length < this.targetApples() && free.length) {
+            const j = Math.floor(Math.random() * free.length);
+            const i = free.splice(j, 1)[0];
+            this.apples.push({ x: i % COLS, y: Math.floor(i / COLS) });
+        }
+        return this.apples.length > 0;
     }
 
     private tick() {
@@ -318,7 +338,8 @@ class WormPhone {
             ny = (ny + ROWS) % ROWS;
         }
 
-        const eating = nx === this.apple.x && ny === this.apple.y;
+        const ai = this.apples.findIndex(a => a.x === nx && a.y === ny);
+        const eating = ai >= 0;
         const body = eating ? this.snake : this.snake.slice(0, -1); // хвост уходит, туда можно
         if (body.some(s => s.x === nx && s.y === ny)) return this.die();
 
@@ -336,8 +357,9 @@ class WormPhone {
                 this.bestBox.classList.add("rec");
                 this.pop(this.bestBox);
             }
+            this.apples.splice(ai, 1);
             this.updateHud();
-            if (!this.spawnApple()) this.finish(true);
+            if (!this.fillApples()) this.finish(true);
         } else {
             this.snake.pop();
         }
@@ -413,41 +435,46 @@ class WormPhone {
             }
         }
 
-        // яблоко
-        const ax = (this.apple.x + 0.5) * CELL;
-        const ay = (this.apple.y + 0.5) * CELL;
-        const r = CELL * 0.36 * (1 + 0.07 * Math.sin(now / 170));
-        g.save();
-        g.shadowColor = "rgba(255,70,70,.7)";
-        g.shadowBlur = 10;
-        g.fillStyle = "#ff4d4d";
-        g.beginPath();
-        g.arc(ax, ay, r, 0, Math.PI * 2);
-        g.fill();
-        g.restore();
-        g.fillStyle = "rgba(255,255,255,.55)";
-        g.beginPath();
-        g.arc(ax - r * 0.35, ay - r * 0.35, r * 0.25, 0, Math.PI * 2);
-        g.fill();
-        g.strokeStyle = "#7a4a21";
-        g.lineWidth = 1.6;
-        g.beginPath();
-        g.moveTo(ax, ay - r);
-        g.lineTo(ax + 1.5, ay - r - 3.5);
-        g.stroke();
-        g.fillStyle = "#5ef06a";
-        g.beginPath();
-        g.ellipse(ax + 4, ay - r - 2, 3.2, 1.6, -0.5, 0, Math.PI * 2);
-        g.fill();
+        // яблоки
+        const k = CELL / 15;
+        for (const ap of this.apples) {
+            const ax = (ap.x + 0.5) * CELL;
+            const ay = (ap.y + 0.5) * CELL;
+            const r = CELL * 0.36 * (1 + 0.07 * Math.sin(now / 170 + ap.x * 1.7 + ap.y));
+            g.save();
+            g.shadowColor = "rgba(255,70,70,.7)";
+            g.shadowBlur = 8;
+            g.fillStyle = "#ff4d4d";
+            g.beginPath();
+            g.arc(ax, ay, r, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+            g.fillStyle = "rgba(255,255,255,.55)";
+            g.beginPath();
+            g.arc(ax - r * 0.35, ay - r * 0.35, r * 0.25, 0, Math.PI * 2);
+            g.fill();
+            g.strokeStyle = "#7a4a21";
+            g.lineWidth = 1.4 * k;
+            g.beginPath();
+            g.moveTo(ax, ay - r);
+            g.lineTo(ax + 1.5 * k, ay - r - 3.5 * k);
+            g.stroke();
+            g.fillStyle = "#5ef06a";
+            g.beginPath();
+            g.ellipse(ax + 4 * k, ay - r - 2 * k, 3.2 * k, 1.6 * k, -0.5, 0, Math.PI * 2);
+            g.fill();
+        }
 
-        // червячок
+        // червячок: визуально доезжает до новой клетки за 60% такта, чтобы не отставать от логики
+        const tv = Math.min(1, t / 0.6);
+        const e = 1 - (1 - tv) * (1 - tv);
         const n = this.snake.length;
         const pts = this.snake.map((s, i) => {
             const p = this.prev[i] ?? s;
             const dx = s.x - p.x;
             const dy = s.y - p.y;
             if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) return { x: (s.x + 0.5) * CELL, y: (s.y + 0.5) * CELL };
-            return { x: (p.x + dx * t + 0.5) * CELL, y: (p.y + dy * t + 0.5) * CELL };
+            return { x: (p.x + dx * e + 0.5) * CELL, y: (p.y + dy * e + 0.5) * CELL };
         });
 
         g.lineCap = "round";
@@ -490,9 +517,19 @@ class WormPhone {
 
 let current: WormPhone | null = null;
 
+let closedCb: (() => void) | null = null;
+
+/** Вызывается, когда телефон полностью убрали (чтобы вернуть кнопку в панель). */
+export function onPhoneClosed(cb: (() => void) | null) {
+    closedCb = cb;
+}
+
 export function openPhone() {
     if (current) return;
-    current = new WormPhone(() => { current = null; });
+    current = new WormPhone(() => {
+        current = null;
+        closedCb?.();
+    });
     current.open();
 }
 
