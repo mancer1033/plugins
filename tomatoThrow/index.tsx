@@ -14,6 +14,9 @@
 
 import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
+import { SelectedChannelStore } from "@webpack/common";
+
+import { Msg, send, setRoom, startNet, stopNet } from "./net";
 
 // Настоящий звук помидора (tomato-squash.mp3, обрезан и вшит прямо в плагин).
 const SPLAT_MP3_B64 = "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MWOZzRYWGiqXBKXNWvrRJx2tfV5TkA2mLrVmFig+OVbg6GZmVVKtouu9XAFEykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq//uCxLMAkgWa8seZKcJFM1xY9iJ4qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqoAIrL0HEVZoIWsLTKrmFreTjClDBQQJyazJpYZHy0j/7KuG5JlEVTUnCcJ5srzYyuE9isqo25ErdXCbmiERDRGSHzKIhIhk6gNstIVlTiS8Nz/+tjJWp5vjS7DyUVCEZIEaBtzUa+xq63P/Vw2MlU4DktrJSokGppEoq1VQYlDVVJV1UxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//uAxJUD0EVIwMeNK4gAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=";
@@ -130,6 +133,24 @@ const settings = definePluginSettings({
         markers: [0, 10, 25, 50, 75, 100],
         default: 50,
         stickToMarkers: false
+    },
+    seeOthers: {
+        type: OptionType.BOOLEAN,
+        description: "Видеть чужие помидоры (и их скины) в открытом канале",
+        default: true,
+        onChange: (on: boolean) => {
+            if (!on) dropRemotes();
+            syncNet();
+        }
+    },
+    shareMine: {
+        type: OptionType.BOOLEAN,
+        description: "Показывать мои броски другим",
+        default: true,
+        onChange: (on: boolean) => {
+            if (!on) shareSweep();
+            syncNet();
+        }
     }
 });
 
@@ -139,6 +160,8 @@ const TAU = Math.PI * 2;
 const POP_MS = 320;
 const MAX_FLIES = 60;
 const SPRITE_POOL = 12;
+const MAX_REMOTE = 6; // сколько чужих слоёв одновременно
+const IDLE_MS = 5 * 60_000; // чужие пятна без новостей сметаются сами
 
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
 const randInt = (min: number, max: number) => Math.floor(rand(min, max + 1));
@@ -148,31 +171,31 @@ const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 /* ---------------------------- состояние ---------------------------- */
 
 type Sprite = { c: HTMLCanvasElement; size: number; };
-type Fly = { sx: number; sy: number; tx: number; ty: number; t0: number; dur: number; arc: number; spin: number; skin: Skin; };
-type Pop = { sp: Sprite; x: number; y: number; sc: number; rot: number; t0: number; };
-type Drip = { x: number; y: number; w: number; h: number; t0: number; delay: number; dur: number; len: number; lx: number; ph: number; col: string; };
+type Sheet = {
+    c: HTMLCanvasElement; ctx: CanvasRenderingContext2D; splats: number; skin: Skin; sweeping: boolean;
+    broom: HTMLDivElement | null; wobble: Animation | null; raf: number; idle: number;
+};
+type Fly = { sheet: Sheet; sx: number; sy: number; tx: number; ty: number; t0: number; dur: number; arc: number; spin: number; skin: Skin; };
+type Pop = { sheet: Sheet; sp: Sprite; x: number; y: number; sc: number; rot: number; t0: number; };
+type Drip = { sheet: Sheet; x: number; y: number; w: number; h: number; t0: number; delay: number; dur: number; len: number; lx: number; ph: number; col: string; };
 type Bit = { x: number; y: number; dx: number; dy: number; size: number; col: string; t0: number; dur: number; };
 
 let styleEl: HTMLStyleElement | null = null;
 let layer: HTMLDivElement | null = null;
-let baseCanvas: HTMLCanvasElement | null = null; // сюда запекаются пятна
+let me: Sheet | null = null; // мои пятна
+const sheets = new Set<Sheet>(); // все слои, включая чужие
+const remotes = new Map<string, Sheet>();
+let shared = false; // есть ли у других на экране мои пятна
 let fxCanvas: HTMLCanvasElement | null = null; // сюда рисуется всё движущееся
-let baseCtx: CanvasRenderingContext2D | null = null;
 let fxCtx: CanvasRenderingContext2D | null = null;
 let overlay: HTMLDivElement | null = null;
 let button: HTMLButtonElement | null = null;
-let broomEl: HTMLDivElement | null = null;
-let wobbleAnim: Animation | null = null;
 
 let cssW = 0, cssH = 0, dpr = 1;
 let active = false;
-let sweeping = false;
-let splatTotal = 0;
 let raf = 0;
-let sweepRaf = 0;
 let dirty: [number, number, number, number] | null = null;
 const flySprites = new Map<string, HTMLCanvasElement>(); // эмодзи летящих предметов
-let lastSkin: Skin = SKINS[0]; // чем кидали последний раз (для цвета на венике)
 let poolTimer = 0;
 
 const flies: Fly[] = [];
@@ -506,7 +529,7 @@ function poolOf(skin: Skin): Sprite[] {
 /** Заранее печём пятна для выбранного скина (для «микса» — понемногу для всех), по одному за тик. */
 function fillSpritePool() {
     poolTimer = 0;
-    if (!baseCanvas) return;
+    if (!me) return;
     const id = settings.store.skin as string;
     const mix = id === "mix";
     const targets = mix ? SKINS : [SKIN_BY_ID.get(id) ?? SKINS[0]];
@@ -522,7 +545,7 @@ function fillSpritePool() {
 }
 
 function warmUp() {
-    if (!poolTimer && baseCanvas) poolTimer = window.setTimeout(fillSpritePool, 50);
+    if (!poolTimer && me) poolTimer = window.setTimeout(fillSpritePool, 50);
 }
 
 function drawSprite(ctx: CanvasRenderingContext2D, sp: Sprite, x: number, y: number, scale: number, rot: number) {
@@ -536,34 +559,44 @@ function drawSprite(ctx: CanvasRenderingContext2D, sp: Sprite, x: number, y: num
 
 /* ---------------------------- канвасы ---------------------------- */
 
+function sizeCanvas(c: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
+    c.width = Math.round(cssW * dpr);
+    c.height = Math.round(cssH * dpr);
+    c.style.width = `${cssW}px`;
+    c.style.height = `${cssH}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function createSheet(): Sheet {
+    const c = document.createElement("canvas");
+    const sheet: Sheet = { c, ctx: c.getContext("2d")!, splats: 0, skin: SKINS[0], sweeping: false, broom: null, wobble: null, raf: 0, idle: 0 };
+    sizeCanvas(c, sheet.ctx);
+    layer!.insertBefore(c, fxCanvas);
+    sheets.add(sheet);
+    return sheet;
+}
+
 function fitCanvases() {
-    if (!baseCanvas || !fxCanvas || !baseCtx || !fxCtx) return;
+    if (!fxCanvas || !fxCtx) return;
     const ndpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(cssW, window.innerWidth);
     const h = Math.max(cssH, window.innerHeight);
     if (w === cssW && h === cssH && ndpr === dpr) return;
 
-    let snap: HTMLCanvasElement | null = null;
-    if (cssW) {
-        snap = document.createElement("canvas");
-        snap.width = baseCanvas.width;
-        snap.height = baseCanvas.height;
-        snap.getContext("2d")!.drawImage(baseCanvas, 0, 0);
-    }
     const oldW = cssW, oldH = cssH;
     cssW = w;
     cssH = h;
     dpr = ndpr;
 
-    for (const c of [baseCanvas, fxCanvas]) {
-        c.width = Math.round(w * dpr);
-        c.height = Math.round(h * dpr);
-        c.style.width = `${w}px`;
-        c.style.height = `${h}px`;
+    for (const { c, ctx } of sheets) {
+        const snap = document.createElement("canvas");
+        snap.width = c.width;
+        snap.height = c.height;
+        snap.getContext("2d")!.drawImage(c, 0, 0);
+        sizeCanvas(c, ctx);
+        ctx.drawImage(snap, 0, 0, oldW, oldH);
     }
-    baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (snap) baseCtx.drawImage(snap, 0, 0, oldW, oldH);
+    sizeCanvas(fxCanvas, fxCtx);
     dirty = null;
 }
 
@@ -575,7 +608,7 @@ function kick() {
 
 function frame(now: number) {
     raf = 0;
-    if (!fxCtx || !baseCtx) return;
+    if (!fxCtx) return;
 
     if (dirty) fxCtx.clearRect(dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1]);
 
@@ -592,7 +625,7 @@ function frame(now: number) {
         const f = flies[i];
         if ((now - f.t0) / f.dur >= 1) {
             flies.splice(i, 1);
-            landTomato(f.tx, f.ty, now, f.skin);
+            landTomato(f.sheet, f.tx, f.ty, now, f.skin);
         }
     }
 
@@ -619,9 +652,7 @@ function frame(now: number) {
         const p = pops[i];
         const t = Math.max(0, (now - p.t0) / POP_MS);
         if (t >= 1) {
-            baseCtx.globalAlpha = 0.96;
-            drawSprite(baseCtx, p.sp, p.x, p.y, p.sc, p.rot);
-            baseCtx.globalAlpha = 1;
+            bake(p);
             pops.splice(i, 1);
             continue;
         }
@@ -646,6 +677,7 @@ function frame(now: number) {
     // 4) потёки: след рисуется прямо в base (инкрементально), голова — на fx
     for (let i = drips.length - 1; i >= 0; i--) {
         const d = drips[i];
+        const baseCtx = d.sheet.ctx;
         const el = now - d.t0 - d.delay;
         if (el < 0) continue;
         const p = clamp(el / d.dur, 0, 1);
@@ -708,10 +740,9 @@ function currentSkin(): Skin {
     return SKIN_BY_ID.get(id) ?? SKINS[0];
 }
 
-function throwTomato(tx: number, ty: number) {
-    if (!button || flies.length >= MAX_FLIES) return;
-    const skin = currentSkin();
-    lastSkin = skin;
+function launch(sheet: Sheet, skin: Skin, tx: number, ty: number) {
+    if (!button || flies.length >= MAX_FLIES) return false;
+    sheet.skin = skin;
 
     const r = button.getBoundingClientRect();
     const sx = r.left + r.width / 2;
@@ -720,7 +751,7 @@ function throwTomato(tx: number, ty: number) {
     const dur = clamp(380 + dist * 0.35, 450, 900);
 
     flies.push({
-        sx, sy, tx, ty, skin,
+        sheet, sx, sy, tx, ty, skin,
         t0: performance.now(),
         dur,
         arc: clamp(dist * 0.35, 80, 260),
@@ -728,11 +759,19 @@ function throwTomato(tx: number, ty: number) {
     });
     playWhoosh(dur, skin);
     kick();
+    return true;
 }
 
-function landTomato(x: number, y: number, now: number, skin: Skin) {
+function throwTomato(tx: number, ty: number) {
+    const skin = currentSkin();
+    if (!me || !launch(me, skin, tx, ty) || !settings.store.shareMine) return;
+    send({ k: "t", s: skin.id, x: tx / window.innerWidth, y: ty / window.innerHeight });
+    shared = true;
+}
+
+function landTomato(sheet: Sheet, x: number, y: number, now: number, skin: Skin) {
     const pool = poolOf(skin);
-    let sp = pool.length ? pick(pool) : null;
+    let sp = pool.length >= 3 ? pick(pool) : null;
     if (!sp) {
         sp = genSprite(skin);
         pool.push(sp);
@@ -740,13 +779,14 @@ function landTomato(x: number, y: number, now: number, skin: Skin) {
     const sc = rand(0.85, 1.15);
     const S = (sp.size / 1.2) * sc;
 
-    pops.push({ sp, x, y, sc, rot: rand(0, TAU), t0: now });
-    splatTotal++;
+    pops.push({ sheet, sp, x, y, sc, rot: rand(0, TAU), t0: now });
+    sheet.splats++;
 
     for (let i = 0, n = randInt(2, 4); i < n; i++) {
         const dx = x + rand(-0.2, 0.2) * S;
         const ph = rand(0, TAU);
         drips.push({
+            sheet,
             x: dx,
             y: y + S * 0.05,
             w: (rand(5, 10) * S) / 190,
@@ -777,23 +817,22 @@ function landTomato(x: number, y: number, now: number, skin: Skin) {
     playSplat(skin);
 }
 
-/** Мгновенно доделываем всё движущееся (перед уборкой веником). */
-function flushFx() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    if (baseCtx) {
-        for (const p of pops) {
-            baseCtx.globalAlpha = 0.96;
-            drawSprite(baseCtx, p.sp, p.x, p.y, p.sc, p.rot);
+function bake(p: Pop) {
+    const { ctx } = p.sheet;
+    ctx.globalAlpha = 0.96;
+    drawSprite(ctx, p.sp, p.x, p.y, p.sc, p.rot);
+    ctx.globalAlpha = 1;
+}
+
+/** Мгновенно доделываем всё движущееся на этом слое (перед уборкой веником). */
+function flush(sheet: Sheet) {
+    pops.filter(p => p.sheet === sheet).forEach(bake);
+    for (const list of [flies, pops, drips] as { sheet: Sheet; }[][]) {
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (list[i].sheet === sheet) list.splice(i, 1);
         }
-        baseCtx.globalAlpha = 1;
     }
-    pops.length = 0;
-    flies.length = 0;
-    drips.length = 0;
-    bits.length = 0;
-    if (fxCtx) fxCtx.clearRect(0, 0, cssW, cssH);
-    dirty = null;
+    kick();
 }
 
 /* ---------------------------- режимы / веник ---------------------------- */
@@ -822,23 +861,35 @@ function updateButton() {
     }
 }
 
-function finishSweep() {
-    sweepRaf = 0;
-    wobbleAnim?.cancel();
-    wobbleAnim = null;
-    broomEl?.remove();
-    broomEl = null;
-    baseCtx?.clearRect(0, 0, cssW, cssH);
-    splatTotal = 0;
-    sweeping = false;
+function clearBroom(sheet: Sheet) {
+    if (sheet.raf) cancelAnimationFrame(sheet.raf);
+    clearTimeout(sheet.idle);
+    sheet.wobble?.cancel();
+    sheet.broom?.remove();
+    sheet.raf = 0;
+    sheet.wobble = sheet.broom = null;
+}
+
+function removeSheet(sheet: Sheet) {
+    flush(sheet);
+    clearBroom(sheet);
+    sheet.c.remove();
+    sheets.delete(sheet);
+}
+
+function finishSweep(sheet: Sheet) {
+    if (sheet !== me) return removeSheet(sheet);
+    clearBroom(sheet);
+    sheet.ctx.clearRect(0, 0, cssW, cssH);
+    sheet.splats = 0;
+    sheet.sweeping = false;
     button?.classList.remove("tmt-busy");
 }
 
-function sweep() {
-    if (!layer || !baseCtx) return;
-    sweeping = true;
-    button?.classList.add("tmt-busy");
-    flushFx();
+function sweep(sheet: Sheet) {
+    sheet.sweeping = true;
+    if (sheet === me) button?.classList.add("tmt-busy");
+    flush(sheet);
 
     const broom = document.createElement("div");
     broom.className = "tmt-broom";
@@ -846,11 +897,11 @@ function sweep() {
         `<div class="tmt-smear"></div>` +
         `<div class="tmt-broom-body"><div class="tmt-handle"></div><div class="tmt-wood"></div><div class="tmt-bristles"></div></div>`;
     const smear = broom.querySelector(".tmt-smear") as HTMLElement | null;
-    if (smear) smear.style.background = `linear-gradient(270deg, color-mix(in srgb, ${lastSkin.drip} 45%, transparent), transparent)`;
+    if (smear) smear.style.background = `linear-gradient(270deg, color-mix(in srgb, ${sheet.skin.drip} 45%, transparent), transparent)`;
     document.body.appendChild(broom);
-    broomEl = broom;
+    sheet.broom = broom;
 
-    wobbleAnim = (broom.querySelector(".tmt-broom-body") as HTMLElement).animate(
+    sheet.wobble = (broom.querySelector(".tmt-broom-body") as HTMLElement).animate(
         [{ transform: "rotate(-1.3deg)" }, { transform: "rotate(1.3deg)" }],
         { duration: 230, direction: "alternate", iterations: Infinity, easing: "ease-in-out" }
     );
@@ -871,26 +922,72 @@ function sweep() {
         // стираем всё, что левее переднего края щётки
         const edge = x + BROOM_W;
         if (edge > prevEdge) {
-            baseCtx!.clearRect(Math.max(0, prevEdge - 2), 0, edge - prevEdge + 4, cssH);
+            sheet.ctx.clearRect(Math.max(0, prevEdge - 2), 0, edge - prevEdge + 4, cssH);
             prevEdge = edge;
         }
 
-        if (t < 1) sweepRaf = requestAnimationFrame(step);
-        else finishSweep();
+        if (t < 1) sheet.raf = requestAnimationFrame(step);
+        else finishSweep(sheet);
     };
-    sweepRaf = requestAnimationFrame(step);
+    sheet.raf = requestAnimationFrame(step);
 }
 
 function stopAndSweep() {
-    if (!active || sweeping) return;
+    if (!me || !active || me.sweeping) return;
     setActive(false);
-    if (splatTotal > 0 || flies.length || pops.length) sweep();
+    if (me.splats > 0 || flies.some(f => f.sheet === me) || pops.some(p => p.sheet === me)) {
+        shareSweep();
+        sweep(me);
+    }
 }
 
 function toggle() {
-    if (sweeping) return;
+    if (me?.sweeping) return;
     if (active) stopAndSweep();
     else setActive(true);
+}
+
+/* ---------------------------- чужие броски ---------------------------- */
+
+function shareSweep() {
+    if (shared) send({ k: "s" });
+    shared = false;
+}
+
+function sweepRemote(from: string) {
+    const sheet = remotes.get(from);
+    if (!sheet) return;
+    remotes.delete(from);
+    clearTimeout(sheet.idle);
+    sweep(sheet);
+}
+
+function dropRemotes() {
+    remotes.clear();
+    for (const sheet of [...sheets]) if (sheet !== me) removeSheet(sheet);
+}
+
+function onRemote(from: string, msg: Msg) {
+    if (!settings.store.seeOthers) return;
+    if (msg.k === "s") return sweepRemote(from);
+    const skin = SKIN_BY_ID.get(msg.s);
+    if (msg.k !== "t" || !skin || document.hidden || !Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return;
+
+    let sheet = remotes.get(from);
+    if (!sheet) {
+        if (sheets.size > MAX_REMOTE) return;
+        remotes.set(from, sheet = createSheet());
+    }
+    clearTimeout(sheet.idle);
+    sheet.idle = window.setTimeout(() => sweepRemote(from), IDLE_MS);
+    launch(sheet, skin, clamp(msg.x, 0, 1) * window.innerWidth, clamp(msg.y, 0, 1) * window.innerHeight);
+}
+
+function syncNet() {
+    if (settings.store.seeOthers || settings.store.shareMine) {
+        setRoom(SelectedChannelStore.getChannelId());
+        startNet(onRemote);
+    } else stopNet();
 }
 
 const onKey = (e: KeyboardEvent) => {
@@ -913,14 +1010,13 @@ function mount() {
 
     layer = document.createElement("div");
     layer.className = "tmt-layer";
-    baseCanvas = document.createElement("canvas");
     fxCanvas = document.createElement("canvas");
-    layer.append(baseCanvas, fxCanvas);
+    layer.append(fxCanvas);
     document.body.appendChild(layer);
-    baseCtx = baseCanvas.getContext("2d");
     fxCtx = fxCanvas.getContext("2d");
     cssW = cssH = 0;
     fitCanvases();
+    me = createSheet();
 
     warmUp();
 
@@ -929,7 +1025,7 @@ function mount() {
     overlay.addEventListener("pointerdown", e => {
         e.preventDefault();
         e.stopPropagation();
-        if (e.button === 0 && active && !sweeping) throwTomato(e.clientX, e.clientY);
+        if (e.button === 0 && active && !me?.sweeping) throwTomato(e.clientX, e.clientY);
     });
     overlay.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); });
     overlay.addEventListener("contextmenu", e => e.preventDefault());
@@ -945,29 +1041,32 @@ function mount() {
 
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onResize);
+    syncNet();
 }
 
 function unmount() {
+    shareSweep();
+    stopNet();
+    dropRemotes();
+    if (me) removeSheet(me);
+    me = null;
+
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("resize", onResize);
 
     if (raf) cancelAnimationFrame(raf);
-    if (sweepRaf) cancelAnimationFrame(sweepRaf);
     clearTimeout(poolTimer);
-    raf = sweepRaf = poolTimer = 0;
-    wobbleAnim?.cancel();
-    wobbleAnim = null;
+    raf = poolTimer = 0;
 
     flies.length = pops.length = drips.length = bits.length = 0;
     pools.clear();
-    splatTotal = 0;
-    active = sweeping = false;
+    active = false;
     dirty = null;
 
-    [button, overlay, layer, broomEl, styleEl].forEach(e => e?.remove());
-    button = overlay = layer = broomEl = styleEl = null;
-    baseCanvas = fxCanvas = null;
-    baseCtx = fxCtx = null;
+    [button, overlay, layer, styleEl].forEach(e => e?.remove());
+    button = overlay = layer = styleEl = null;
+    fxCanvas = null;
+    fxCtx = null;
     flySprites.clear();
 
     if (audioCtx) {
@@ -982,9 +1081,17 @@ function unmount() {
 
 export default definePlugin({
     name: "TomatoThrow",
-    description: "Кнопка справа снизу: включает прицел, клик бросает помидор (или говно, банан, арбуз и т.д. — скин в настройках) в экран, пятна остаются. «Прекратить» — и веник всё сметает.",
+    description: "Кнопка справа снизу: включает прицел, клик бросает помидор (или говно, банан, арбуз и т.д. — скин в настройках) в экран, пятна остаются. «Прекратить» — и веник всё сметает. Броски других людей с этим плагином видно в том же канале.",
     authors: [{ name: "you", id: 0n }],
     settings,
+
+    flux: {
+        CHANNEL_SELECT({ channelId }: { channelId: string | null; }) {
+            shareSweep();
+            dropRemotes();
+            setRoom(channelId);
+        }
+    },
 
     start: mount,
     stop: unmount
