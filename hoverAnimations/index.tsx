@@ -7,7 +7,8 @@
 
 import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
-import { FluxDispatcher, SelectedChannelStore, UserStore } from "@webpack/common";
+import { findLazy, findStoreLazy } from "@webpack";
+import { FluxDispatcher, GuildStore, SelectedChannelStore, UserStore } from "@webpack/common";
 
 import { CLICK_LIST, CLICK_PERF_LIST, type ClickSettings, refreshClickEffects, startClickEffects, stopClickEffects } from "./clickEffects";
 import { PARTICLE_LIST, type ParticleSettings, refreshParticles, startParticles, stopParticles } from "./particles";
@@ -263,6 +264,7 @@ function refresh(): void {
     originsDirty = true;
     needsMeasure = true;
     updateStyle();
+    tagSeparator();
     syncDock();
 }
 
@@ -399,6 +401,13 @@ const settings = definePluginSettings({
 
     // ── серверы ──
     serverSpacing: slider("Доп. расстояние между иконками серверов (px), чтобы увеличенная иконка не упиралась в соседей", [0, 2, 4, 6, 8, 10, 12, 16], 4),
+    dragDebug: toggle("Отладка перетаскивания: после отпускания показывать, куда переставлен сервер", false),
+    dragServers: toggle("Перетаскивание серверов: остальные расступаются. Shift при отпускании на сервере — положить в папку", true),
+
+    folderButton: toggle("📁 Кнопка «Создать папку» под разделителем", true),
+
+    // ── голосовое окно ──
+    voiceZoom: cToggle("🔍 Приближение участника или демки по клику в голосовом канале", true),
 
     // ── анимации сообщений (только в открытом чате) ──
     messageEnabled: toggle("Анимации новых сообщений (только в открытом чате: ЛС, группа или сервер)", true),
@@ -514,6 +523,184 @@ function keyframesCss(name: string, frames: Keyframe[]): string {
 // Иконки при анимации выезжают за пределы своей «ячейки» (увеличение, Dock-сдвиг). Если у ячейки или
 // у любой обёртки над ней (кроме самой прокручиваемой области) стоит overflow: hidden, иконка обрезается
 // до узкой полоски. Поэтому снимаем обрезку; заодно запрещаем ячейкам сжиматься по высоте.
+// Перетаскивание сервера: «слот», из которого взяли сервер, прозрачный (на его месте дыра, как в Telegram),
+// а вместо него по экрану едет копия-«призрак».
+const DRAG_CSS = `
+[data-ha-dragsrc] {
+    opacity: 0 !important;
+}
+.ha-drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 9999;
+    pointer-events: none;
+    will-change: transform;
+}
+.ha-drag-face {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 30%;
+    display: grid;
+    place-items: center;
+    background: #2b2d31;
+    color: #dbdee1;
+    font: 600 13px var(--font-primary, sans-serif);
+    transition: transform .18s ease, box-shadow .18s ease;
+}
+.ha-drag-face img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.ha-drag-grid {
+    grid-template: 1fr 1fr / 1fr 1fr;
+    gap: 2px;
+    padding: 4px;
+    box-sizing: border-box;
+}
+.ha-drag-grid img {
+    min-width: 0;
+    min-height: 0;
+    border-radius: 50%;
+}
+.ha-lifted .ha-drag-face {
+    transform: scale(1.15);
+    box-shadow: 0 10px 18px rgba(0, 0, 0, .55);
+}
+.ha-drop-ring {
+    outline: 2px solid #5865f2 !important;
+    outline-offset: 2px;
+    border-radius: 30%;
+}
+:root.ha-dragging {
+    cursor: grabbing;
+    user-select: none;
+}
+:root.ha-dragging [data-list-id="guildsnav"] {
+    pointer-events: none;
+}
+`;
+
+const PICK_CSS = `
+[data-ha-sephost] {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    height: auto !important;
+}
+.ha-folder-btn {
+    position: relative;
+    z-index: 400;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 22px;
+    margin: 8px auto;
+    --ha-i: min(var(--ha-i-base), 1.2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.ha-folder-face {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 22px;
+    border-radius: 7px;
+    color: #b5bac1;
+    background: rgba(128, 132, 142, .16);
+    pointer-events: none;
+    transition: background-color .15s, color .15s;
+}
+.ha-folder-btn:hover .ha-folder-face,
+.ha-folder-btn.ha-active .ha-folder-face { color: #fff; background: #5865f2; }
+[data-ha-pick] { position: relative; }
+[data-ha-pick="can"] [data-ha-mover] { animation: ha-jiggle .4s ease-in-out 1 !important; }
+[data-ha-pick="can"]:hover [data-ha-mover] { animation: ha-wiggle .25s ease-in-out infinite alternate !important; }
+[data-ha-pick="off"] [data-ha-mover] { opacity: .3; animation: ha-dim .22s ease-out; }
+[data-ha-undim][data-ha-undim] [data-ha-mover] { animation: ha-undim .22s ease-out !important; }
+[data-ha-pick="on"] [data-ha-mover] { animation: ha-picked .25s ease-out both !important; }
+[data-ha-pick="on"]::before,
+[data-ha-pick="on"]::after,
+[data-ha-unpick]::before,
+[data-ha-unpick]::after {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    pointer-events: none;
+    scale: var(--ha-dock-s, 1);
+    translate: 0 var(--ha-dock-y, 0px);
+    animation: ha-ring .28s cubic-bezier(.34, 1.56, .64, 1) backwards;
+}
+[data-ha-pick="on"]::before,
+[data-ha-unpick]::before {
+    content: "";
+    width: 40px;
+    height: 40px;
+    margin: -22px 0 0 -22px;
+    border: 2px solid #5865f2;
+    border-radius: 14px;
+}
+[data-ha-pick="on"]::after,
+[data-ha-unpick]::after {
+    content: "✓";
+    z-index: 40;
+    width: 16px;
+    height: 16px;
+    margin: 6px 0 0 8px;
+    translate: calc(16px * (var(--ha-dock-s, 1) - 1)) calc(var(--ha-dock-y, 0px) + 14px * (var(--ha-dock-s, 1) - 1));
+    border-radius: 50%;
+    background: #5865f2;
+    color: #fff;
+    font: 700 11px/16px sans-serif;
+    text-align: center;
+}
+@keyframes ha-jiggle { 25% { rotate: -6deg; } 75% { rotate: 6deg; } }
+@keyframes ha-wiggle { from { rotate: -4deg; } to { rotate: 4deg; } }
+[data-ha-unpick] { position: relative; }
+[data-ha-unpick][data-ha-unpick][data-ha-unpick] [data-ha-mover] { animation: ha-unpicked .22s ease-out !important; }
+[data-ha-unpick][data-ha-unpick]::before,
+[data-ha-unpick][data-ha-unpick]::after { animation: ha-ring-out .22s ease-in forwards !important; }
+@keyframes ha-unpicked { from { scale: .8; } to { scale: 1; } }
+@keyframes ha-ring-out { to { opacity: 0; scale: .3; } }
+@keyframes ha-dim { from { opacity: 1; } }
+@keyframes ha-undim { from { opacity: .3; } }
+@keyframes ha-picked { from { scale: 1; } to { scale: .8; } }
+@keyframes ha-ring { from { opacity: 0; scale: .4; } }
+.ha-pick-panel {
+    position: fixed;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 12px;
+    border: 1px solid rgba(128, 132, 142, .3);
+    border-radius: 10px;
+    background: #111214;
+    color: #dbdee1;
+    font: 500 12px var(--font-primary, sans-serif);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, .45);
+    animation: ha-panel .2s ease-out;
+}
+.ha-pick-panel button {
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 10px;
+    cursor: pointer;
+    color: #fff;
+    background: #5865f2;
+    font: inherit;
+}
+.ha-pick-panel button:disabled { opacity: .4; cursor: default; }
+.ha-pick-panel button.ha-cancel { background: rgba(128, 132, 142, .25); }
+@keyframes ha-panel { from { opacity: 0; translate: -8px 0; } }
+`;
+
 const SERVER_FIX_CSS = `
 [data-ha-cell] {
     flex-shrink: 0 !important;
@@ -541,9 +728,12 @@ const SERVER_FIX_CSS = `
 const DOCK_CSS = `
 [data-ha-mover] {
     transition: none !important;
+}
+.ha-folder-btn [data-ha-mover] {
+    transition: background-color .2s, color .2s !important;
 }`;
 
-const NOT_SCROLLING = ":root:not(.ha-scrolling)";
+const NOT_SCROLLING = ":root:not(.ha-scrolling):not(.ha-dragging)";
 
 // roots — элементы, на которые наводят курсор. Они сами НЕ двигаются, поэтому хитбокс стоит на месте
 // (нет «дёрганья» на краю), а анимируется только их содержимое (аватарка, ник, иконки...).
@@ -565,13 +755,14 @@ function hoverRule(roots: string[], anim: string, mode: "children" | "self" = "c
     const hover = hovered.join(",\n");
 
     if (anim in HOVER_TRANSITIONS) {
+        // Не вешаем filter/background/border/opacity transitions на каждую строку.
+        // Большинству эффектов нужен только transform; glow отдельно использует filter.
+        const property = anim === "glow"
+            ? `filter var(--ha-dur) ease-out`
+            : `transform var(--ha-dur) ${HOVER_EASE}`;
         return `
 ${base} {
-    transition: transform var(--ha-dur) ${HOVER_EASE},
-                filter var(--ha-dur) ease-out,
-                background-color .1s linear,
-                border-radius .15s ease-out,
-                opacity .15s ease !important;
+    transition: ${property} !important;
 }
 ${hover} {
     ${HOVER_TRANSITIONS[anim]} !important;
@@ -589,19 +780,26 @@ ${hover} {
 // остаются на своих местах относительно иконки.
 function serverRule(anim: string): string {
     if (anim in HOVER_TRANSITIONS) {
+        // Оставляем переход только для реально меняемого свойства.
+        const property = anim === "glow"
+            ? `filter var(--ha-dur) ease-out`
+            : `transform var(--ha-dur) ${HOVER_EASE}`;
         return `
 [data-ha-mover] {
-    transition: transform var(--ha-dur) ${HOVER_EASE},
-                filter var(--ha-dur) ease-out,
-                opacity .15s ease !important;
+    transition: ${property} !important;
 }
-${NOT_SCROLLING} [data-ha-cell]:hover [data-ha-mover] {
+.ha-folder-btn [data-ha-mover] {
+    transition: ${property}, background-color .2s, color .2s !important;
+}
+${NOT_SCROLLING} [data-ha-cell]:hover [data-ha-mover],
+${NOT_SCROLLING} .ha-folder-btn:hover [data-ha-mover] {
     ${HOVER_TRANSITIONS[anim]} !important;
 }`;
     }
 
     return `
-${NOT_SCROLLING} [data-ha-cell]:hover [data-ha-mover] {
+${NOT_SCROLLING} [data-ha-cell]:hover [data-ha-mover],
+${NOT_SCROLLING} .ha-folder-btn:hover [data-ha-mover] {
     animation: ha-hover-${anim} var(--ha-dur) ease-in-out 1 !important;
 }`;
 }
@@ -613,19 +811,30 @@ function buildCss(): string {
 
     parts.push(`:root {
     --ha-dur: ${s.hoverSpeed}ms;
-    --ha-i: ${s.hoverIntensity / 10};
+    --ha-i-base: ${s.hoverIntensity / 10};
+    --ha-i: var(--ha-i-base);
     --ha-glow: ${glow};
     --ha-open-dur: ${s.openSpeed}ms;
 }`);
+
+    parts.push(DRAG_CSS, PICK_CSS);
+
+    // серверы отодвинуты от разделителя под «Домой»
+    parts.push(`[data-ha-sep] { margin-top: 4px !important; margin-bottom: ${s.folderButton ? 4 : 10}px !important; }`);
 
     // расстояние между иконками серверов
     if (s.serverSpacing > 0) {
         parts.push(`[data-ha-cell] { margin-top: ${s.serverSpacing}px !important; }`);
     }
 
+    // в папке и рядом с ней анимации слабее, чтобы иконки не выходили за фон и не заезжали на него
+    parts.push(`[data-ha-infolder] { --ha-i: calc(var(--ha-i-base) * .35); }
+[data-ha-nearfolder] { --ha-i: calc(var(--ha-i-base) * .6); }`);
+
     // наведение
     if (s.hoverEnabled) {
         parts.push(HOVER_KEYFRAMES_CSS);
+        parts.push(pickHoverRule(s.serverAnimation));
 
         const server: string[] = [];
         const list: string[] = []; // контакты, вкладки, голос, каналы... — двигается вся строка (аватарка + ник)
@@ -771,7 +980,7 @@ function getMovers(cell: HTMLElement): HTMLElement[] {
     const out: HTMLElement[] = [];
     const walk = (node: HTMLElement) => {
         for (const k of Array.from(node.children) as HTMLElement[]) {
-            if (k === pill || k.matches(PILL)) continue;
+            if (k === pill || k.matches(PILL) || k.classList.contains("ha-folder-btn")) continue;
             if (pill && k.contains(pill)) walk(k); // на пути к пилюле — спускаемся и берём «соседей»
             else out.push(k);
         }
@@ -870,6 +1079,18 @@ function untagCells(): void {
     syncAttr("data-ha-mover", new Set());
     syncAttr("data-ha-static", new Set());
     syncAttr("data-ha-pill", new Set());
+    syncAttr("data-ha-infolder", new Set());
+    syncAttr("data-ha-nearfolder", new Set());
+    syncAttr("data-ha-sep", new Set());
+    syncAttr("data-ha-sephost", new Set());
+    document.querySelectorAll("[data-ha-unpick], [data-ha-undim]").forEach(el => {
+        el.removeAttribute("data-ha-unpick");
+        el.removeAttribute("data-ha-undim");
+    });
+    document.querySelectorAll("[data-ha-pick]").forEach(el => el.removeAttribute("data-ha-pick"));
+    restoreFolders();
+    folders = [];
+    document.querySelectorAll(".ha-folder-bg").forEach(el => el.remove());
     taggedCells.clear();
 }
 
@@ -934,6 +1155,8 @@ interface DockState {
     active: boolean;  // выставлен ли сейчас transform
     badges: boolean[]; // какие из kids — значки (считаем один раз, а не matches() на каждом кадре)
     z: number;        // последний выставленный z-index (меняем только когда он реально меняется)
+    h: number;        // высота самой иконки (для фона папки)
+    off: number;      // добавочный сдвиг, чтобы не заходить за разделитель
 }
 
 let dockEl: Element | null = null;
@@ -998,12 +1221,14 @@ function clearState(st: DockState): void {
     st.vy = 0;
     st.key = "";
     st.z = 0;
+    st.off = 0;
     if (!st.active) return;
     for (const kid of st.kids) releaseKid(kid);
     st.active = false;
 }
 
 function resetDock(): void {
+    restoreFolders();
     dockStates.forEach(clearState);
     demoteAll();
 }
@@ -1017,11 +1242,15 @@ function dockShift(T: number, R: number): number {
 
 function measureDock(): void {
     // все чтения подряд, без записи стилей между ними
+    dockSep = document.querySelector("[data-ha-sep]")?.getBoundingClientRect() ?? null; // сама полоска
     const next = new Map<HTMLElement, DockState>();
-    taggedCells.forEach(cell => {
+    // кнопка папки — полноправный участник Dock: растёт, отъезжает и не заходит за полоску вместе с серверами
+    const button = document.querySelector<HTMLElement>(".ha-folder-btn:not([data-leaving])");
+    [...taggedCells, ...(button ? [button] : [])].forEach(cell => {
         const r = cell.getBoundingClientRect();
-        const st = dockMap.get(cell) ?? { cell, kids: [], center: 0, s: 1, y: 0, vs: 0, vy: 0, key: "", active: false, badges: [], z: 0 };
+        const st = dockMap.get(cell) ?? { cell, kids: [], center: 0, s: 1, y: 0, vs: 0, vy: 0, key: "", active: false, badges: [], z: 0, h: 40, off: 0 };
         st.center = r.top + r.height / 2;
+        st.h = cell === button ? cell.offsetHeight : cellItem(cell)?.offsetHeight || 40;
 
         const kids = Array.from(cell.querySelectorAll<HTMLElement>("[data-ha-mover]"));
         const same = kids.length === st.kids.length && kids.every((k, i) => k === st.kids[i]);
@@ -1046,8 +1275,9 @@ function measureDock(): void {
 }
 
 function writeState(st: DockState): void {
-    const rest = st.s === 1 && st.y === 0;
-    const key = rest ? "" : `${st.y.toFixed(2)}|${st.s.toFixed(3)}`;
+    const y = st.y + st.off;
+    const rest = st.s === 1 && st.y === 0 && st.off === 0;
+    const key = rest ? "" : `${y.toFixed(2)}|${st.s.toFixed(3)}`;
     if (key === st.key) return;
     st.key = key;
 
@@ -1056,7 +1286,7 @@ function writeState(st: DockState): void {
         return;
     }
 
-    const transform = `translate3d(0, ${st.y.toFixed(2)}px, 0) scale(${st.s.toFixed(3)})`;
+    const transform = `translate3d(0, ${y.toFixed(2)}px, 0) scale(${st.s.toFixed(3)})`;
 
     // z-index меняем крупными шагами (0.1 масштаба), а не каждый кадр: каждая смена z-index заставляет браузер
     // заново пересобирать порядок слоёв
@@ -1075,6 +1305,22 @@ function writeState(st: DockState): void {
     st.active = true;
 }
 
+// Если увеличенные иконки заехали бы за разделитель, вся группа с этой стороны плавно отъезжает от него.
+let dockSep: DOMRect | null = null;
+
+function keepOffSeparator(): void {
+    const sep = dockSep;
+    let below = 0, above = 0;
+    if (sep) {
+        for (const st of dockStates) {
+            const half = st.h / 2 * st.s;
+            if (st.center > sep.top) below = Math.max(below, sep.bottom + 2 - (st.center + st.y - half));
+            else above = Math.max(above, st.center + st.y + half - (sep.top - 2));
+        }
+    }
+    for (const st of dockStates) st.off = !sep ? 0 : st.center > sep.top ? below : -above;
+}
+
 function dockFrame(time: number): void {
     dockRaf = 0;
     if (document.hidden) {
@@ -1086,7 +1332,8 @@ function dockFrame(time: number): void {
     if (!dockActive()) return;
 
     const s = settings.store;
-    if (needsMeasure) {
+    const measuredDock = needsMeasure;
+    if (measuredDock) {
         measureDock();
         needsMeasure = false;
         if (dockHover) promoteNear(s.dockRange); // заранее готовим только соседние с курсором иконки
@@ -1108,7 +1355,12 @@ function dockFrame(time: number): void {
     const C = 2 * Math.sqrt(K) * 0.92;
 
     let moving = false;
+    // Папки и отметки выбора обновляем только когда геометрия действительно изменилась.
+    // Это избегает полного прохода по всем папкам на каждом пустом кадре Dock.
+    let visualStateChanged = measuredDock;
     for (const st of dockStates) {
+        const previousS = st.s;
+        const previousY = st.y;
         let targetS = 1;
         let targetY = 0;
 
@@ -1116,7 +1368,7 @@ function dockFrame(time: number): void {
             const u = st.center - dockY;
             const T = Math.abs(u);
             if (T < R * 4) {
-                if (T < R) targetS = 1 + extra * Math.cos((Math.PI * T) / (2 * R)) ** 2;
+                if (T < R) targetS = Math.min(1 + extra * Math.cos((Math.PI * T) / (2 * R)) ** 2, folderCap.get(st.cell) ?? Infinity);
                 targetY = Math.sign(u) * extra * dockShift(T, R);
             }
         }
@@ -1138,10 +1390,22 @@ function dockFrame(time: number): void {
         } else {
             moving = true;
         }
+        if (Math.abs(st.s - previousS) > 0.0001 || Math.abs(st.y - previousY) > 0.01) {
+            visualStateChanged = true;
+        }
+    }
+
+    keepOffSeparator();
+    for (const st of dockStates) {
         writeState(st);
         if (dockHover && !st.active && Math.abs(st.center - dockY) >= R * 4) {
             for (const kid of st.kids) if (prepared.has(kid)) fullRelease(kid);
         }
+    }
+
+    if (visualStateChanged) {
+        if (folders.length) applyFolders();
+        if (picking) syncPickMarks();
     }
 
     if (moving) dockRaf = requestAnimationFrame(dockFrame);
@@ -1155,8 +1419,13 @@ function scheduleDock(): void {
 }
 
 function onDockMove(e: MouseEvent): void {
-    dockY = e.clientY;
+    const nextY = e.clientY;
+    // Dock зависит только от вертикальной координаты. Не запускаем новый кадр,
+    // когда курсор движется по горизонтали на той же высоте.
+    if (dockHover && Math.abs(nextY - dockY) < 0.5) return;
+    dockY = nextY;
     if (!dockHover) {
+        if (!ghost) mapFolders(); // один раз при входе курсора в список
         dockHover = true;
         needsMeasure = true;
     }
@@ -1175,6 +1444,7 @@ function onDockScroll(): void {
 
 function onDockResize(): void {
     needsMeasure = true;
+    if (dockHover) scheduleDock();
 }
 
 function detachDock(): void {
@@ -1224,11 +1494,23 @@ let retagTimer: number | undefined;
 function retag(): void {
     // MutationObserver срабатывает и при перестановке уже размеченных серверов: состав узлов не меняется,
     // но их координаты меняются. Поэтому после любого изменения списка пересчитываем геометрию.
+    if (ghost) return; // пока тащим, ничего не пересчитываем; finishGhost запустит пересчёт
     tagCells();
+    tagSeparator();
+    mapFolders();
     originsDirty = true;
     needsMeasure = true;
     if (dockHover) scheduleDock();
     if (fixOrigins()) originsDirty = false;
+
+    // Discord раскрывает папку плавно — когда закончит, меряем ещё раз
+    window.clearTimeout(folderTimer);
+    folderTimer = window.setTimeout(() => {
+        if (ghost) return;
+        mapFolders();
+        needsMeasure = true;
+        if (dockHover) scheduleDock();
+    }, 450);
 }
 
 function scheduleRetag(): void {
@@ -1239,10 +1521,36 @@ function scheduleRetag(): void {
     }, 200);
 }
 
+// Внутренние обновления Discord (реакции, индикаторы, аватарки и т. п.) не меняют
+// структуру списка серверов и не требуют полного retag/mapFolders.
+function affectsGuildItems(mutation: MutationRecord): boolean {
+    // Изменение дочернего содержимого уже существующей иконки/бейджа не меняет
+    // расположение списка и не должно запускать дорогое tagCells/mapFolders.
+    // Переразметка нужна только когда добавили/удалили саму ячейку сервера
+    // либо обёртку, внутри которой находится ячейка.
+    const hasGuildItem = (node: Node): boolean => {
+        if (!(node instanceof Element)) return false;
+        return node.matches(GUILD_ITEM) || !!node.querySelector(GUILD_ITEM);
+    };
+    for (const node of mutation.addedNodes) if (hasGuildItem(node)) return true;
+    for (const node of mutation.removedNodes) if (hasGuildItem(node)) return true;
+    return false;
+}
+
+function onGuildMutations(records: MutationRecord[]): void {
+    for (const record of records) {
+        if (affectsGuildItems(record)) {
+            scheduleRetag();
+            return;
+        }
+    }
+}
+
 function stopObserver(): void {
     guildObserver?.disconnect();
     guildObserver = null;
     observedList = null;
+    window.clearTimeout(folderTimer);
     if (retagTimer !== undefined) window.clearTimeout(retagTimer);
     retagTimer = undefined;
 }
@@ -1250,13 +1558,13 @@ function stopObserver(): void {
 // Раз в полторы секунды проверяем только наличие списка серверов. Сама разметка пересчитывается
 // только при изменениях внутри этого списка, а не при изменениях всего Discord DOM.
 function tick(): void {
-    if (document.hidden) return; // окно свёрнуто — ничего не проверяем
+    if (document.hidden || ghost) return; // окно свёрнуто или идёт перетаскивание
     const list = document.querySelector('[data-list-id="guildsnav"]');
     if (list !== observedList) {
         guildObserver?.disconnect();
         observedList = list;
         if (list) {
-            guildObserver ??= new MutationObserver(scheduleRetag);
+            guildObserver ??= new MutationObserver(onGuildMutations);
             guildObserver.observe(list, { childList: true, subtree: true });
         }
         retag();
@@ -1281,6 +1589,1110 @@ function onVisibilityChange(): void {
     }
     tick();
     if (tagTimer === undefined) tagTimer = window.setInterval(tick, 1500);
+}
+
+// ───────────────────────────── перетаскивание серверов ─────────────────────────────
+//
+// Родное перетаскивание браузера отменяется (dragstart), и всё делает плагин по движениям мыши:
+//  • за курсором едет целая иконка сервера;
+//  • остальные серверы целиком расступаются, освобождая ему место;
+//  • ничего не заходит выше разделителя под «Домой»;
+//  • после отпускания сервер переставляется действием самого Discord (GUILD_MOVE_BY_ID) и сохраняется в настройки аккаунта.
+// Поэтому не важно, что под курсором в момент отпускания — пустое место, а не сервер.
+
+const SortedGuildStore = findStoreLazy("SortedGuildStore");
+const UserSettingsActions = findLazy(m => m?.ProtoClass?.typeName?.endsWith(".PreloadedUserSettings"));
+
+interface Unit {
+    id: string;
+    cells: HTMLElement[];    // одна ячейка или вся папка целиком
+    top: number;             // координаты содержимого списка (с поправкой на прокрутку)
+    bottom: number;
+    folder: string | null;   // в какой папке лежит сервер
+}
+
+interface Drop { targetId: string; below: boolean; combine: boolean; folder: string | null; }
+
+interface Ghost {
+    units: Unit[];
+    src: number;
+    isFolder: boolean;
+    el: HTMLElement;
+    size: number;
+    step: number;      // сколько места освобождают соседи
+    x: number; y: number; vx: number; vy: number;
+    homeX: number; homeY: number;
+    startX: number; cx: number; cy: number;
+    grab: number;
+    scrollAcc: number;
+    layoutDirty: boolean; // раскладка меняется только при движении курсора/Shift/автопрокрутке
+    ended: boolean;
+    endAt: number;
+    drop: Drop | null;
+    applied: string;   // что сейчас раздвинуто (чтобы не писать стили повторно)
+    before: string;    // порядок в DOM до перестановки
+    sig: string;       // порядок в самом Discord до перестановки
+    waiting: boolean;  // ждём, пока Discord перерисует список
+}
+
+const GHOST_W = 30;
+const SLIDE_CSS = "translate .18s cubic-bezier(.33, 1, .68, 1)";
+
+// Один шаг критически демпфированной пружины: возвращает [новое положение, новая скорость].
+function stepSpring(x: number, v: number, target: number, w: number, dt: number): [number, number] {
+    const d = x - target;
+    const k = v + w * d;
+    const e = Math.exp(-w * dt);
+    return [target + (d + k * dt) * e, (v - w * k * dt) * e];
+}
+
+let ghost: Ghost | null = null;
+let dragRaf = 0;
+let dragLast = 0;
+let dragScroller: HTMLElement | null = null;
+let shifted = new Set<HTMLElement>();
+let ringed: HTMLElement | null = null;
+let reportEl: HTMLElement | null = null;
+let reportTimer = 0;
+
+function findScroller(from: HTMLElement | null): HTMLElement | null {
+    let fallback: HTMLElement | null = null;
+    for (let el = from?.parentElement ?? null; el && el !== document.body; el = el.parentElement) {
+        const oy = getComputedStyle(el).overflowY;
+        if (oy === "auto" || oy === "scroll" || oy === "overlay") {
+            if (el.scrollHeight > el.clientHeight + 1) return el; // настоящий прокручиваемый список
+            fallback ??= el;
+        }
+    }
+    return fallback;
+}
+
+// Автопрокрутка: если курсор у верхнего/нижнего края списка, список прокручивается сам — можно донести сервер
+// туда, куда он не помещается на экране. Чем ближе к краю (или дальше за ним), тем быстрее.
+const AUTOSCROLL_EDGE = 70;     // зона у края, px
+const AUTOSCROLL_SPEED = 1100;  // максимум, px/с
+function autoScroll(g: Ghost, dt: number): void {
+    const sc = dragScroller;
+    if (!sc || sc.scrollHeight <= sc.clientHeight + 1) return;
+    const r = sc.getBoundingClientRect();
+    let k = 0;
+    if (g.cy < r.top + AUTOSCROLL_EDGE) k = -(r.top + AUTOSCROLL_EDGE - g.cy) / AUTOSCROLL_EDGE;
+    else if (g.cy > r.bottom - AUTOSCROLL_EDGE) k = (g.cy - (r.bottom - AUTOSCROLL_EDGE)) / AUTOSCROLL_EDGE;
+    if (!k) return;
+    k = Math.max(-1, Math.min(1, k));
+    g.scrollAcc += Math.sign(k) * Math.abs(k) ** 1.4 * AUTOSCROLL_SPEED * dt;
+    const whole = Math.trunc(g.scrollAcc);
+    if (!whole) return;
+    g.scrollAcc -= whole;
+    sc.scrollTop += whole;
+}
+
+function sortByDom(cells: HTMLElement[]): HTMLElement[] {
+    return cells.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+}
+
+function guildIdOf(cell: HTMLElement): string {
+    return (cellItem(cell)?.getAttribute("data-list-item-id") ?? "").replace(/^guildsnav___/, "");
+}
+
+function findCell(id: string): HTMLElement | null {
+    return document.querySelector<HTMLElement>(`[data-list-item-id="guildsnav___${CSS.escape(id)}"]`)?.closest<HTMLElement>("[data-ha-cell]") ?? null;
+}
+
+function domOrder(): string {
+    return sortByDom(Array.from(taggedCells).filter(c => c.isConnected)).map(guildIdOf).join();
+}
+
+// Граница, за которую серверы не заходят: полоска под «Домой» вместе с кнопкой папки под ней.
+function separatorRect(): DOMRect | null {
+    const sep = document.querySelector("[data-ha-sep]")?.getBoundingClientRect();
+    if (!sep) return null;
+    const btn = document.querySelector(".ha-folder-btn")?.getBoundingClientRect();
+    return new DOMRect(sep.x, sep.top, sep.width, Math.max(sep.bottom, btn?.bottom ?? 0) - sep.top);
+}
+
+// Разделитель под «Домой» — тонкая полупрозрачная полоска. Отодвигаем от неё серверы и не пускаем их за неё.
+function tagSeparator(): void {
+    const list = document.querySelector<HTMLElement>('[data-list-id="guildsnav"]');
+    const sep = list?.querySelector<HTMLElement>('[class*="guildSeparator"]') ??
+        Array.from(list?.querySelectorAll<HTMLElement>("div") ?? [])
+            .find(d => d.offsetHeight > 0 && d.offsetHeight <= 3 && d.offsetWidth >= 16 && d.offsetWidth <= 48);
+    syncAttr("data-ha-sep", new Set(sep ? [sep] : []));
+    syncFolderButton(sep ?? null);
+    markPicks();
+}
+
+// сервера и папки ниже разделителя, по порядку
+function buildUnits(sourceId: string): { units: Unit[]; src: number; isFolder: boolean; } {
+    const folderOfGuild = new Map<string, string>();
+    const folderIds = new Set<string>();
+    for (const f of SortedGuildStore.getGuildFolders()) {
+        if (f.folderId === undefined) continue;
+        folderIds.add(String(f.folderId));
+        for (const id of f.guildIds) folderOfGuild.set(id, String(f.folderId));
+    }
+    const isFolder = folderIds.has(sourceId);
+    const sep = separatorRect();
+    const sc = dragScroller?.scrollTop ?? 0;
+    const units: Unit[] = [];
+
+    for (const cell of sortByDom(Array.from(taggedCells).filter(c => c.isConnected))) {
+        const id = guildIdOf(cell);
+        const r = cell.getBoundingClientRect();
+        if (!/^\d+$/.test(id) || !r.height || (sep && r.top < sep.top)) continue;
+        const folder = folderOfGuild.get(id) ?? null;
+        // папки не вкладываются друг в друга: если тащим папку, все остальные раскрытые папки — цельные блоки.
+        // Саму тащимую папку тоже берём блоком.
+        const parent = folder && (isFolder || folder === sourceId) ? units.find(u => u.id === folder) : undefined;
+        if (parent) {
+            parent.cells.push(cell);
+            parent.bottom = r.bottom + sc;
+        } else units.push({ id, cells: [cell], top: r.top + sc, bottom: r.bottom + sc, folder });
+    }
+    return { units, src: units.findIndex(u => u.id === sourceId), isFolder };
+}
+
+// Картинка сервера по данным Discord: не зависит от того, как иконка нарисована на странице.
+function iconUrl(guildId: string): string {
+    const guild = GuildStore.getGuild(guildId);
+    return guild?.icon ? `https://cdn.discordapp.com/icons/${guildId}/${guild.icon}.webp?size=96` : "";
+}
+
+// первые буквы названия — так Discord рисует серверы без картинки
+function acronym(guildId: string): string {
+    const name: string = GuildStore.getGuild(guildId)?.name ?? "";
+    return name.split(/\s+/).map(word => word[0] ?? "").join("").slice(0, 4);
+}
+
+// Целая иконка сервера или папки, нарисованная заново: не обрезается чужими масками и overflow.
+function buildGhost(cell: HTMLElement, size: number): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "ha-drag-ghost";
+    el.style.width = el.style.height = `${size}px`;
+
+    const face = document.createElement("div");
+    face.className = "ha-drag-face";
+
+    const id = guildIdOf(cell);
+    const folder = SortedGuildStore.getGuildFolders().find((f: any) => f.folderId !== undefined && String(f.folderId) === id);
+    const urls: string[] = folder
+        ? folder.guildIds.map(iconUrl).filter(Boolean).slice(0, 4) // у папки — иконки серверов внутри
+        : [iconUrl(id)].filter(Boolean);
+
+    if (urls.length) {
+        if (folder) face.classList.add("ha-drag-grid");
+        for (const url of urls) face.appendChild(Object.assign(document.createElement("img"), { src: url }));
+    } else {
+        face.textContent = folder ? "📁" : acronym(id);
+    }
+    el.appendChild(face);
+    return el;
+}
+
+function clearShift(animate: boolean): void {
+    for (const cell of shifted) {
+        cell.style.setProperty("transition", animate ? SLIDE_CSS : "none", "important");
+        cell.style.removeProperty("translate");
+    }
+    ringed?.classList.remove("ha-drop-ring");
+    ringed = null;
+}
+
+// Что произойдёт, если отпустить сейчас, и кто куда должен отъехать.
+function layoutDrag(g: Ghost, shiftKey: boolean): void {
+    const { units, src } = g;
+    const me = units[src];
+    const sc = dragScroller?.scrollTop ?? 0;
+    const sep = separatorRect();
+    const c = Math.max(g.cy, sep ? sep.bottom : 0) + sc;
+    const outside = Math.abs(g.cx - g.startX) > 90; // увели в сторону от списка — отмена
+    const shift = new Map<number, number>();
+    let drop: Drop | null = null;
+    let gapTop = me.top;
+    let ring = -1;
+
+    if (!outside && shiftKey && !g.isFolder) { // Shift: положить в папку / создать папку
+        ring = units.findIndex((u, i) => i !== src && c >= u.top && c <= u.bottom);
+        if (ring >= 0) drop = { targetId: units[ring].id, below: false, combine: true, folder: null };
+    }
+
+    if (!outside && ring < 0) {
+        let j = src;
+        for (let q = src + 1; q < units.length && c > units[q].top; q++) j = q;
+        if (j === src) for (let q = src - 1; q >= 0 && c < units[q].bottom; q--) j = q;
+
+        if (j === src) {
+            if (me.folder && c > me.bottom && units[src + 1]?.folder !== me.folder) {
+                drop = { targetId: me.folder, below: true, combine: false, folder: null };
+            }
+        } else {
+            const down = j > src;
+            const t = units[j];
+            for (let q = Math.min(src, j); q <= Math.max(src, j); q++) if (q !== src) shift.set(q, down ? -g.step : g.step);
+            gapTop = down ? (units[j + 1]?.top ?? t.bottom + (g.step - (me.bottom - me.top))) - g.step : t.top;
+
+            drop = { targetId: t.id, below: down, combine: false, folder: t.folder };
+            const firstMember = units.find(u => u.folder === t.id && u !== me);
+            if (down && !g.isFolder && firstMember) { // прошли «шапку» раскрытой папки — кладём первым внутрь
+                drop = { targetId: firstMember.id, below: false, combine: false, folder: t.id };
+            } else if (down && t.folder && units[j + 1]?.folder !== t.folder && c > t.top + (t.bottom - t.top) * 0.6) {
+                drop = { targetId: t.folder, below: true, combine: false, folder: null }; // нижний край — после папки
+            }
+        }
+    }
+
+    g.drop = drop;
+    const into = drop ? drop.folder : me.folder;
+    const key = `${[...shift].join()}|${ring}|${into}`;
+    if (key === g.applied) return;
+    g.applied = key;
+
+    units.forEach((u, i) => {
+        if (i === src) return;
+        const dy = shift.get(i) ?? 0;
+        for (const cell of u.cells) {
+            cell.style.setProperty("transition", SLIDE_CSS, "important");
+            if (dy) {
+                cell.style.setProperty("translate", `0 ${dy}px`, "important");
+                shifted.add(cell);
+            } else cell.style.removeProperty("translate");
+        }
+    });
+
+    ringed?.classList.remove("ha-drop-ring");
+    ringed = ring >= 0 ? cellItem(units[ring].cells[0]) : null;
+    ringed?.classList.add("ha-drop-ring");
+
+    stretchFolders(g, shift, gapTop, into);
+}
+
+// Фон папки следует за её серверами: сжимается, когда сервер вынули, и растёт, когда освобождается место внутри.
+function stretchFolders(g: Ghost, shift: Map<number, number>, gapTop: number, into: string | null): void {
+    const me = g.units[g.src];
+    for (const f of folders) {
+        let top0 = Infinity, top1 = Infinity, bot0 = -Infinity, bot1 = -Infinity;
+        let folderId: string | null = null;
+        g.units.forEach((u, i) => {
+            if (!u.cells.some(c => f.members.includes(c))) return;
+            folderId ??= u.folder;
+            top0 = Math.min(top0, u.top);
+            bot0 = Math.max(bot0, u.bottom);
+            if (i === g.src) return;
+            top1 = Math.min(top1, u.top + (shift.get(i) ?? 0));
+            bot1 = Math.max(bot1, u.bottom + (shift.get(i) ?? 0));
+        });
+        if (folderId && into === folderId) {
+            top1 = Math.min(top1, gapTop);
+            bot1 = Math.max(bot1, gapTop + me.bottom - me.top);
+        }
+        if (!Number.isFinite(top1)) continue;
+        growFolder(f, top1 - top0, bot1 - bot0, true);
+    }
+}
+
+// Сохраняем порядок в настройки аккаунта (названия и цвета папок остаются).
+async function saveGuildOrder(dissolve?: string): Promise<void> {
+    await UserSettingsActions.updateAsync("guildFolders", (data: any) => {
+        const prev = new Map<string, any>(data.folders.filter((f: any) => f.id).map((f: any) => [String(f.id.value), f]));
+        const next = SortedGuildStore.getGuildFolders().flatMap((f: any) => f.folderId === undefined || (String(f.folderId) === dissolve && f.guildIds.length < 2)
+            ? f.guildIds.map((id: string) => ({ guildIds: [id] }))
+            : [{ ...prev.get(String(f.folderId)), id: { value: String(f.folderId) }, guildIds: [...f.guildIds] }]);
+        data.folders.splice(0, data.folders.length, ...next);
+    }, 0);
+}
+
+function guildCount(): number {
+    return SortedGuildStore.getGuildFolders().reduce((n: number, f: any) => n + f.guildIds.length, 0);
+}
+
+function report(message: string, force = false): void {
+    if (!force && !settings.store.dragDebug) return;
+    reportEl ??= document.body.appendChild(document.createElement("pre"));
+    reportEl.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:100000;margin:0;padding:8px 10px;max-width:520px;white-space:pre-wrap;" +
+        "font:11px/1.35 monospace;color:#9fe;background:rgba(0,0,0,.85);border:1px solid #3a6;border-radius:6px;pointer-events:none";
+    reportEl.textContent = `HoverAnimations · перетаскивание\n${message}`;
+    window.clearTimeout(reportTimer);
+    reportTimer = window.setTimeout(() => { reportEl?.remove(); reportEl = null; }, 10000);
+}
+
+function moveGuild(sourceId: string, targetId: string, moveToBelow: boolean, combine: boolean): void {
+    FluxDispatcher.dispatch({ type: "GUILD_MOVE_BY_ID", sourceId, targetId, moveToBelow, combine });
+}
+
+function folderIdOf(guildId: string): string | undefined {
+    const folder = SortedGuildStore.getGuildFolders().find((f: any) => f.folderId !== undefined && f.guildIds.includes(guildId));
+    return folder ? String(folder.folderId) : undefined;
+}
+
+function storeOrder(): string {
+    return JSON.stringify(SortedGuildStore.getGuildFolders().map((f: any) => [f.folderId ?? null, f.guildIds]));
+}
+
+// сохраняем чуть позже и только если ни один сервер не потерялся
+function saveLater(count: number, dissolve?: string): void {
+    window.setTimeout(() => {
+        if (guildCount() !== count) return report("не сохранено: изменилось число серверов", true);
+        saveGuildOrder(dissolve).catch(e => report(`порядок не сохранился: ${e}`, true));
+    }, 300);
+}
+
+function commitDrop(g: Ghost): void {
+    const drop = g.drop;
+    if (!drop) return clearShift(true);
+    const sourceId = g.units[g.src].id;
+    g.before = domOrder();
+    g.sig = storeOrder();
+    try {
+        const count = guildCount();
+        const from = g.isFolder ? undefined : folderIdOf(sourceId);
+        moveGuild(sourceId, drop.targetId, drop.below, drop.combine);
+        g.waiting = true;
+        report(`${sourceId} → ${drop.below ? "после" : "перед"} ${drop.targetId}, папка: ${drop.combine}`);
+
+        // из папки вынули сервер и остался один — папка больше не нужна
+        let dissolve: string | undefined;
+        if (from && folderIdOf(sourceId) !== from) {
+            const left = SortedGuildStore.getGuildFolders().find((f: any) => String(f.folderId) === from);
+            if (left?.guildIds.length === 1) {
+                dissolve = from;
+                const last: string = left.guildIds[0];
+                moveGuild(last, from, true, false);
+                window.setTimeout(() => popCell(last), 250);
+            }
+        }
+        saveLater(count, dissolve);
+    } catch (e) {
+        report(`не удалось переставить: ${e}`, true);
+        clearShift(true);
+    }
+}
+
+function endDrag(cancel: boolean): void {
+    const g = ghost;
+    if (!g || g.ended) return;
+    g.ended = true;
+    g.endAt = performance.now();
+    g.el.classList.remove("ha-lifted");
+    if (cancel) g.drop = null;
+    commitDrop(g);
+}
+
+function finishGhost(): void {
+    const g = ghost;
+    if (!g) return;
+    ghost = null;
+    g.el.remove();
+    clearShift(false);
+    for (const cell of shifted) cell.style.removeProperty("transition");
+    shifted = new Set();
+    restoreFolders();
+    document.querySelectorAll("[data-ha-dragsrc]").forEach(el => el.removeAttribute("data-ha-dragsrc"));
+    document.documentElement.classList.remove("ha-dragging");
+    scheduleRetag();
+}
+
+function dragFrame(time: number): void {
+    dragRaf = 0;
+    const g = ghost;
+    if (!g) { dragLast = 0; return; }
+    const dt = dragLast ? Math.min(0.05, Math.max(0.001, (time - dragLast) / 1000)) : 1 / 60;
+    dragLast = time;
+    const age = performance.now() - g.endAt;
+
+    let tx = g.homeX;
+    let ty = g.homeY;
+    if (!g.ended) {
+        const scrollBefore = dragScroller?.scrollTop ?? 0;
+        autoScroll(g, dt);
+        const scrollAfter = dragScroller?.scrollTop ?? 0;
+        // Пока курсор и прокрутка не меняются, не пересчитываем drop-зону,
+        // не обходим все папки и не записываем те же стили каждый кадр.
+        if (g.layoutDirty || scrollAfter !== scrollBefore) {
+            layoutDrag(g, shiftHeld);
+            g.layoutDirty = false;
+        }
+        const sep = separatorRect();
+        const box = dragScroller?.getBoundingClientRect();
+        ty = g.cy - g.grab - g.size / 2;
+        ty = Math.max(ty, sep ? sep.bottom + 2 : 0);
+        ty = Math.min(ty, (box?.bottom ?? window.innerHeight) - g.size);
+    } else {
+        if (g.waiting && (domOrder() !== g.before || age > 400)) {
+            // Discord перерисовал список: сдвиги больше не нужны, серверы уже стоят на новых местах
+            g.waiting = false;
+            clearShift(false);
+            restoreFolders();
+            tagCells();
+            if (storeOrder() === g.sig) report("Discord не переставил сервер — пришли скриншот", true);
+        }
+        const cell = findCell(g.units[g.src].id);
+        if (g.waiting) ty = g.y;
+        else if (cell) {
+            const r = cell.getBoundingClientRect();
+            cell.setAttribute("data-ha-dragsrc", "");
+            ty = r.top + Math.min(r.height, 48) / 2 - g.size / 2;
+        } else if (g.drop) { // сервер ушёл в закрытую папку — копия тает
+            g.el.style.transition = "opacity .15s";
+            g.el.style.opacity = "0";
+            ty = g.y;
+        }
+    }
+
+    [g.x, g.vx] = stepSpring(g.x, g.vx, tx, GHOST_W, dt);
+    [g.y, g.vy] = stepSpring(g.y, g.vy, ty, GHOST_W, dt);
+    g.el.style.transform = `translate3d(${g.x.toFixed(1)}px, ${g.y.toFixed(1)}px, 0)`;
+
+    if (g.ended && !g.waiting && ((Math.abs(ty - g.y) < 0.5 && Math.abs(tx - g.x) < 0.5 && age > 150) || age > 1200)) {
+        finishGhost();
+        return;
+    }
+    dragRaf = requestAnimationFrame(dragFrame);
+}
+
+let shiftHeld = false;
+
+function onGuildDragStart(e: DragEvent): void {
+    if (picking) return e.preventDefault();
+    if (!settings.store.dragServers) return;
+    const t = e.target;
+    if (!(t instanceof Element) || !t.closest('[data-list-id="guildsnav"]')) return;
+    const cell = t.closest<HTMLElement>("[data-ha-cell]") ?? t.querySelector<HTMLElement>("[data-ha-cell]");
+    if (!cell) return;
+
+    if (ghost) finishGhost();
+    tagSeparator();
+    restoreFolders();
+    mapFolders();
+    dragScroller = findScroller(cell);
+    const { units, src, isFolder } = buildUnits(guildIdOf(cell));
+    if (src < 0) return; // «Домой», «Добавить сервер» и т.п. — не наше
+
+    // отменяем родное перетаскивание: дальше работаем с обычными событиями мыши
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    const me = units[src];
+    const r = cell.getBoundingClientRect();
+    const size = cellItem(cell)?.offsetWidth || 40;
+    const x = r.left + r.width / 2 - size / 2;
+    const y = r.top + r.height / 2 - size / 2;
+    const step = units[src + 1] ? units[src + 1].top - me.top
+        : units[src - 1] ? me.bottom - units[src - 1].bottom : me.bottom - me.top + 8;
+
+    const el = buildGhost(cell, size);
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    document.body.appendChild(el);
+    void el.offsetWidth;
+    el.classList.add("ha-lifted");
+
+    ghost = {
+        units, src, isFolder, el, size, step,
+        x, y, vx: 0, vy: 0,
+        homeX: x, homeY: y,
+        startX: e.clientX, cx: e.clientX, cy: e.clientY,
+        grab: e.clientY - (y + size / 2),
+        scrollAcc: 0,
+        layoutDirty: true,
+        ended: false,
+        endAt: 0,
+        drop: null,
+        applied: "",
+        before: "",
+        sig: "",
+        waiting: false
+    };
+
+    shiftHeld = e.shiftKey;
+    for (const c of me.cells) c.setAttribute("data-ha-dragsrc", "");
+    // тащим папку целиком — её фон тоже прячем
+    if (isFolder) folders.filter(f => f.members.every(m => me.cells.includes(m))).forEach(f => f.el.setAttribute("data-ha-dragsrc", ""));
+    document.documentElement.classList.add("ha-dragging");
+    if (dockStates.length) {
+        dockHover = false;
+        scheduleDock();
+    }
+    dragLast = 0;
+    dragRaf ||= requestAnimationFrame(dragFrame);
+}
+
+function onDragMouseMove(e: MouseEvent): void {
+    const g = ghost;
+    if (!g || g.ended) return;
+    if (e.buttons === 0) return endDrag(false);
+    if (g.cx !== e.clientX || g.cy !== e.clientY || shiftHeld !== e.shiftKey) {
+        g.cx = e.clientX;
+        g.cy = e.clientY;
+        shiftHeld = e.shiftKey;
+        g.layoutDirty = true;
+    }
+}
+
+// после перетаскивания браузер может прислать «клик» по серверу — гасим его, чтобы тот не открылся
+function swallowClick(): void {
+    const stop = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation(); };
+    window.addEventListener("click", stop, true);
+    window.setTimeout(() => window.removeEventListener("click", stop, true), 50);
+}
+
+function onDragMouseUp(e: MouseEvent): void {
+    const g = ghost;
+    if (!g || g.ended) return;
+    g.cx = e.clientX;
+    g.cy = e.clientY;
+    layoutDrag(g, e.shiftKey);
+    g.layoutDirty = false;
+    swallowClick();
+    endDrag(false);
+}
+
+function onDragKey(e: KeyboardEvent): void {
+    if (!ghost || ghost.ended) return;
+    if (shiftHeld !== e.shiftKey) {
+        shiftHeld = e.shiftKey;
+        ghost.layoutDirty = true;
+    }
+    if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        clearShift(true);
+        swallowClick();
+        endDrag(true);
+    }
+}
+
+function onDragBlur(): void {
+    endDrag(true);
+}
+
+function startServerDrag(): void {
+    window.addEventListener("dragstart", onGuildDragStart, true);
+    window.addEventListener("mousemove", onDragMouseMove, true);
+    window.addEventListener("mouseup", onDragMouseUp, true);
+    window.addEventListener("keydown", onDragKey, true);
+    window.addEventListener("keyup", onDragKey, true);
+    window.addEventListener("blur", onDragBlur);
+}
+
+function stopServerDrag(): void {
+    window.removeEventListener("dragstart", onGuildDragStart, true);
+    window.removeEventListener("mousemove", onDragMouseMove, true);
+    window.removeEventListener("mouseup", onDragMouseUp, true);
+    window.removeEventListener("keydown", onDragKey, true);
+    window.removeEventListener("keyup", onDragKey, true);
+    window.removeEventListener("blur", onDragBlur);
+
+    finishGhost();
+    if (dragRaf) cancelAnimationFrame(dragRaf);
+    dragRaf = 0;
+    dragLast = 0;
+    dragScroller = null;
+    window.clearTimeout(reportTimer);
+    reportEl?.remove();
+    reportEl = null;
+}
+
+// ───────────────────────────── кнопка «Создать папку» ─────────────────────────────
+//
+// Кнопка под полоской включает выбор: отмечаешь минимум два сервера, они слетаются в одну точку и становятся папкой.
+// Выбирать можно только серверы, которые ещё не лежат в папке.
+
+const FOLDER_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 5a2 2 0 0 1 2-2h4.6l2.4 3H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm8 5v3H8v2h3v3h2v-3h3v-2h-3v-3Z"/></svg>';
+
+let picking = false;
+const picked = new Set<string>();
+let pickPanel: HTMLElement | null = null;
+let flying: HTMLElement[] = [];
+let mergeTimer: number | undefined;
+
+// кнопка сворачивается в точку и освобождает место (или наоборот разворачивается)
+const BUTTON_HIDDEN: Keyframe = { height: "0px", marginTop: "0px", marginBottom: "0px", opacity: 0, scale: "0.2", rotate: "-90deg", overflow: "hidden" };
+const BUTTON_SHOWN: Keyframe = { height: "22px", marginTop: "8px", marginBottom: "8px", opacity: 1, scale: "1", rotate: "0deg", overflow: "hidden" };
+
+function syncFolderButton(sep: HTMLElement | null): void {
+    let btn = document.querySelector<HTMLButtonElement>(".ha-folder-btn");
+    if (!styleEl || !sep) {
+        btn?.remove();
+        stopPicking();
+        return;
+    }
+    if (!settings.store.folderButton) {
+        stopPicking();
+        if (btn && !btn.dataset.leaving) {
+            const leaving = btn;
+            leaving.dataset.leaving = "1";
+            leaving.animate([BUTTON_SHOWN, BUTTON_HIDDEN], { duration: 280, easing: HOVER_EASE, fill: "forwards" })
+                .onfinish = () => leaving.remove();
+        }
+        return;
+    }
+    if (btn && !btn.dataset.leaving && btn.previousElementSibling === sep) return;
+    btn?.remove();
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ha-folder-btn";
+    btn.title = "Создать папку (правой кнопкой — убрать кнопку)";
+    btn.setAttribute("aria-label", "Создать папку");
+    // data-ha-mover: «лицо» кнопки двигают те же правила и тот же расчёт Dock, что и иконки серверов
+    btn.innerHTML = `<span class="ha-folder-face" data-ha-mover>${FOLDER_ICON}</span>`;
+    btn.onclick = () => picking ? stopPicking() : startPicking();
+    btn.oncontextmenu = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        settings.store.folderButton = false; // вернуть можно в настройках плагина
+        refresh();
+    };
+    sep.after(btn);
+    needsMeasure = true;
+    btn.animate([BUTTON_HIDDEN, BUTTON_SHOWN], { duration: 320, easing: OPEN_EASE });
+    const host = sep.parentElement;
+    if (host && host.childElementCount <= 2) syncAttr("data-ha-sephost", new Set([host]));
+}
+
+// галочки и рамки повторяют за иконкой, когда Dock её двигает и увеличивает
+function syncPickMarks(): void {
+    if (!picking) return;
+    for (const cell of taggedCells) {
+        if (cell.getAttribute("data-ha-pick") !== "on") continue;
+        const st = dockMap.get(cell);
+        const y = `${st ? (st.y + st.off).toFixed(1) : 0}px`;
+        const scale = st ? st.s.toFixed(2) : "1";
+        if (cell.style.getPropertyValue("--ha-dock-y") !== y) cell.style.setProperty("--ha-dock-y", y);
+        if (cell.style.getPropertyValue("--ha-dock-s") !== scale) cell.style.setProperty("--ha-dock-s", scale);
+    }
+}
+
+// галочки двигаются той же анимацией, что выбрана для серверов при наведении
+function pickHoverRule(anim: string): string {
+    const marks = '[data-ha-pick="on"]';
+    if (anim === "dock") return ""; // галочки уже растут вместе с иконкой
+    if (anim in HOVER_TRANSITIONS) {
+        return `
+${marks}::before, ${marks}::after {
+    transition: transform var(--ha-dur) ${HOVER_EASE}, filter var(--ha-dur) ease-out !important;
+}
+${marks}:hover::before, ${marks}:hover::after {
+    ${HOVER_TRANSITIONS[anim]} !important;
+}`;
+    }
+    return `
+${marks}:hover::before, ${marks}:hover::after {
+    animation: ha-ring .28s cubic-bezier(.34, 1.56, .64, 1) backwards, ha-hover-${anim} var(--ha-dur) ease-in-out 1 !important;
+}`;
+}
+
+function canPick(id: string): boolean {
+    return !!GuildStore.getGuild(id) && !folderIdOf(id);
+}
+
+const fadeTimers = new WeakMap<HTMLElement, number>();
+
+// метка на время анимации исчезновения
+function fadeMark(cell: HTMLElement, attr: string): void {
+    cell.setAttribute(attr, "");
+    window.clearTimeout(fadeTimers.get(cell));
+    fadeTimers.set(cell, window.setTimeout(() => {
+        cell.removeAttribute("data-ha-unpick");
+        cell.removeAttribute("data-ha-undim");
+    }, 240));
+}
+
+function markPicks(): void {
+    for (const cell of taggedCells) {
+        const id = guildIdOf(cell);
+        const state = !picking || !/^\d+$/.test(id) ? null : !canPick(id) ? "off" : picked.has(id) ? "on" : "can";
+        const prev = cell.getAttribute("data-ha-pick");
+        if (state === prev) continue;
+        if (prev === "on") fadeMark(cell, "data-ha-unpick");
+        else if (prev === "off") fadeMark(cell, "data-ha-undim");
+        if (state === "on" || state === "off") {
+            cell.removeAttribute("data-ha-unpick");
+            cell.removeAttribute("data-ha-undim");
+        }
+        if (state) cell.setAttribute("data-ha-pick", state);
+        else cell.removeAttribute("data-ha-pick");
+    }
+    if (!pickPanel) return;
+    pickPanel.querySelector("span")!.textContent = picked.size < 2 ? `Выбрано: ${picked.size}. Нужно минимум 2` : `Выбрано: ${picked.size}`;
+    pickPanel.querySelector("button")!.disabled = picked.size < 2;
+    syncPickMarks();
+}
+
+function startPicking(): void {
+    const btn = document.querySelector(".ha-folder-btn");
+    if (!btn || ghost || flying.length) return;
+    picking = true;
+    picked.clear();
+    btn.classList.add("ha-active");
+
+    pickPanel = document.createElement("div");
+    pickPanel.className = "ha-pick-panel";
+    const create = Object.assign(document.createElement("button"), { type: "button", textContent: "Создать", onclick: createFolder });
+    const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: "Отмена", onclick: stopPicking, className: "ha-cancel" });
+    pickPanel.append(document.createElement("span"), create, cancel);
+    const r = btn.getBoundingClientRect();
+    pickPanel.style.left = `${r.right + 18}px`;
+    pickPanel.style.top = `${r.top - 6}px`;
+    document.body.appendChild(pickPanel);
+    markPicks();
+}
+
+function stopPicking(): void {
+    if (!picking) return;
+    picking = false;
+    picked.clear();
+    const panel = pickPanel;
+    pickPanel = null;
+    if (panel) {
+        panel.style.pointerEvents = "none";
+        panel.animate([{ opacity: 1, translate: "0 0", scale: "1" }, { opacity: 0, translate: "-10px 0", scale: ".94" }],
+            { duration: 200, easing: "ease-in", fill: "forwards" }).onfinish = () => panel.remove();
+    }
+    document.querySelector(".ha-folder-btn")?.classList.remove("ha-active");
+    markPicks();
+}
+
+// пока идёт выбор, клик по серверу отмечает его, а не открывает
+function onPickEvent(e: Event): void {
+    if (!picking || !(e.target instanceof Element)) return;
+    const cell = e.target.closest<HTMLElement>("[data-ha-cell][data-ha-pick]");
+    if (!cell) return;
+    const id = guildIdOf(cell);
+    if (!GuildStore.getGuild(id)) return; // папку можно раскрывать как обычно
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type !== "click" || !canPick(id)) return;
+    if (!picked.delete(id)) picked.add(id);
+    markPicks();
+}
+
+function onPickKey(e: KeyboardEvent): void {
+    if (!picking || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    stopPicking();
+}
+
+// «выпрыгивание» иконки; свойство scale не мешает transform от Dock
+function popCell(id: string): void {
+    tagCells();
+    findCell(id)?.querySelectorAll<HTMLElement>("[data-ha-mover]").forEach(m =>
+        m.animate([{ scale: "0.4" }, { scale: "1.2", offset: 0.6 }, { scale: "1" }], { duration: 420, easing: OPEN_EASE }));
+}
+
+function clearFlying(): void {
+    flying.forEach(el => el.remove());
+    flying = [];
+    document.querySelectorAll("[data-ha-dragsrc]").forEach(el => el.removeAttribute("data-ha-dragsrc"));
+}
+
+function createFolder(): void {
+    const ids = sortByDom(Array.from(taggedCells).filter(c => c.isConnected)).map(guildIdOf).filter(id => picked.has(id));
+    if (ids.length < 2 || flying.length) return;
+    stopPicking();
+
+    // выбранные иконки слетаются к первой
+    let target = "";
+    ids.forEach((id, i) => {
+        const cell = findCell(id);
+        if (!cell) return;
+        const size = cellItem(cell)?.offsetWidth || 40;
+        const r = cell.getBoundingClientRect();
+        const from = `translate3d(${r.left + r.width / 2 - size / 2}px, ${r.top + r.height / 2 - size / 2}px, 0)`;
+        target ||= from;
+        const el = buildGhost(cell, size);
+        el.style.transform = from;
+        document.body.appendChild(el);
+        el.animate([{ transform: `${from} scale(1)` }, { transform: `${target} scale(${i ? 0.35 : 0.8})` }],
+            { duration: 360, delay: i * 45, easing: "cubic-bezier(.5, 0, .3, 1)", fill: "forwards" });
+        flying.push(el);
+        cell.setAttribute("data-ha-dragsrc", "");
+    });
+
+    mergeTimer = window.setTimeout(() => {
+        clearFlying();
+        try {
+            const [first, second, ...rest] = ids;
+            const count = guildCount();
+            moveGuild(second, first, true, true); // два сервера → новая папка
+            const folder = folderIdOf(first);
+            if (!folder) return report("Discord не создал папку — пришли скриншот", true);
+            let last = second;
+            for (const id of rest) {
+                moveGuild(id, last, true, false);
+                last = id;
+            }
+            if (ids.some(id => folderIdOf(id) !== folder)) report("в папку попали не все серверы — пришли скриншот", true);
+            saveLater(count);
+            window.setTimeout(() => popCell(findCell(folder) ? folder : first), 80);
+        } catch (e) {
+            report(`не удалось создать папку: ${e}`, true);
+        }
+    }, 360 + ids.length * 45);
+}
+
+function startFolderTools(): void {
+    window.addEventListener("click", onPickEvent, true);
+    window.addEventListener("mousedown", onPickEvent, true);
+    window.addEventListener("keydown", onPickKey, true);
+}
+
+function stopFolderTools(): void {
+    window.removeEventListener("click", onPickEvent, true);
+    window.removeEventListener("mousedown", onPickEvent, true);
+    window.removeEventListener("keydown", onPickKey, true);
+    stopPicking();
+    window.clearTimeout(mergeTimer);
+    clearFlying();
+    document.querySelector(".ha-folder-btn")?.remove();
+}
+
+// ───────────────────────────── папки серверов ─────────────────────────────
+//
+// Фон раскрытой папки ищем по внешнему виду (узкий высокий закрашенный блок со скруглением), а не по названию класса.
+// Когда Dock увеличивает и раздвигает иконки, фон растягивается вместе с серверами своей папки.
+
+interface Folder {
+    el: HTMLElement;              // то, что у Discord рисует фон
+    members: HTMLElement[];
+    bg: HTMLElement;              // что растягиваем: сам пустой фон или (если на нём лежат серверы) своя подложка
+    own: boolean;                 // bg — это сам элемент Discord
+    grown: boolean;
+    height: number;               // высота, замеренная при mapFolders (не читаем layout каждый кадр Dock)
+    key: string;                  // что записано сейчас
+    saved: string[];              // inline-стили Discord, чтобы вернуть их как были
+}
+
+// пустой фон просто растягиваем: его цвет и вид остаются родными
+const OWN_PROPS = ["translate", "scale", "transition"];
+const HOST_PROPS = ["position", "isolation", "overflow", "background", "border-color", "box-shadow", "transition"];
+// для контейнера с серверами запоминаем вид один раз, пока плагин его ещё не менял
+const paintCache = new WeakMap<HTMLElement, { background: string; border: string; borderRadius: string; boxShadow: string; edges: number[]; position: string; }>();
+let folders: Folder[] = [];
+let folderTimer: number | undefined;
+const folderCap = new Map<HTMLElement, number>(); // максимум увеличения, при котором иконка не шире своей папки
+
+function restoreFolder(f: Folder, deferTransition = false): (() => void) | null {
+    if (!f.grown) return null;
+    f.grown = false;
+    f.key = "";
+    const props = f.own ? OWN_PROPS : HOST_PROPS;
+    const put = (i: number) => f.saved[i]
+        ? f.el.style.setProperty(props[i], f.saved[i])
+        : f.el.style.removeProperty(props[i]);
+    if (!f.own) f.bg.style.display = "none";
+    // Цвет возвращаем мгновенно: иначе переход Discord начался бы с прозрачного.
+    f.el.style.setProperty("transition", "none", "important");
+    for (let i = 0; i < props.length - 1; i++) put(i);
+
+    // При массовом восстановлении откладываем возврат transition до одного общего
+    // reflow, вместо принудительного layout отдельно для каждой папки.
+    const restoreTransition = () => put(props.length - 1);
+    if (!deferTransition) {
+        void f.el.offsetHeight;
+        restoreTransition();
+        return null;
+    }
+    return restoreTransition;
+}
+
+function restoreFolders(): void {
+    const restoreTransitions: Array<() => void> = [];
+    for (const folder of folders) {
+        const restore = restoreFolder(folder, true);
+        if (restore) restoreTransitions.push(restore);
+    }
+    if (restoreTransitions.length) {
+        // Один принудительный пересчёт для всех папок вместо одного на каждую.
+        void document.documentElement.offsetHeight;
+        for (const restore of restoreTransitions) restore();
+    }
+}
+
+function mapFolders(): void {
+    restoreFolders();
+    folders = [];
+    folderCap.clear();
+    const list = document.querySelector<HTMLElement>('[data-list-id="guildsnav"]');
+    const inside = new Set<HTMLElement>();
+    const near = new Set<HTMLElement>();
+
+    if (list) {
+        const cells = Array.from(taggedCells).map(cell => {
+            const r = cell.getBoundingClientRect();
+            return { cell, mid: r.top + r.height / 2 };
+        });
+
+        for (const el of Array.from(list.querySelectorAll<HTMLElement>("div, span"))) {
+            const w = el.offsetWidth;
+            const h = el.offsetHeight;
+            if (w < 40 || w > 60 || h < 80 || el.classList.contains("ha-folder-bg") || el.closest("[data-ha-mover]")) continue;
+
+            const cs = getComputedStyle(el);
+            const painted = paintCache.has(el) || !/^transparent$|, 0\)$/.test(cs.backgroundColor) || parseFloat(cs.borderTopWidth) > 0;
+            if (!painted || parseFloat(cs.borderTopLeftRadius) < 6) continue;
+
+            const r = el.getBoundingClientRect();
+            const members = cells.filter(c => c.mid > r.top && c.mid < r.bottom).map(c => c.cell);
+            if (!members.length || folders.some(f => f.members.some(m => members.includes(m)))) continue;
+
+            const own = !el.querySelector(GUILD_ITEM);
+            if (own && cs.position !== "absolute") continue;
+
+            let bg = el;
+            if (!own) {
+                if (!paintCache.has(el)) {
+                    paintCache.set(el, {
+                        background: cs.background, border: cs.border, borderRadius: cs.borderRadius, boxShadow: cs.boxShadow,
+                        edges: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].map(v => parseFloat(v) || 0),
+                        position: cs.position
+                    });
+                }
+                bg = el.querySelector<HTMLElement>(":scope > .ha-folder-bg") ??
+                    el.appendChild(Object.assign(document.createElement("div"), { className: "ha-folder-bg" }));
+                bg.style.display = "none";
+            }
+            folders.push({ el, members, bg, own, grown: false, height: h || 1, key: "", saved: [] });
+
+            for (const m of members) folderCap.set(m, Math.max(1.06, w / (cellItem(m)?.offsetHeight || 40)));
+            members.forEach(m => inside.add(m));
+            for (const c of cells) {
+                if (c.mid > r.top - 70 && c.mid < r.bottom + 70) near.add(c.cell);
+            }
+        }
+    }
+
+    inside.forEach(c => near.delete(c));
+    syncAttr("data-ha-infolder", inside);
+    syncAttr("data-ha-nearfolder", near);
+}
+
+// Меняем только верх и низ: ширина папки всегда остаётся родной. Подложка привязана к краям элемента Discord,
+// поэтому сама следует за ним, пока папка раскрывается или сворачивается.
+function growFolder(f: Folder, dTop: number, dBottom: number, smooth = false): void {
+    if (!ghost && Math.abs(dTop) < 0.1 && Math.abs(dBottom) < 0.1) {
+        restoreFolder(f);
+        return;
+    }
+
+    const paint = f.own ? null : paintCache.get(f.el)!;
+    if (!f.grown) {
+        f.saved = (f.own ? OWN_PROPS : HOST_PROPS).map(p => f.el.style.getPropertyValue(p));
+        if (paint) {
+            const [top, right, bottom, left] = paint.edges;
+            Object.assign(f.bg.style, {
+                display: "block", position: "absolute", zIndex: "-1", pointerEvents: "none", boxSizing: "border-box", margin: "0",
+                top: `${-top}px`, right: `${-right}px`, bottom: `${-bottom}px`, left: `${-left}px`,
+                background: paint.background, border: paint.border, borderRadius: paint.borderRadius, boxShadow: paint.boxShadow
+            });
+            f.el.style.setProperty("transition", "none", "important");
+            if (paint.position === "static") f.el.style.setProperty("position", "relative");
+            f.el.style.setProperty("isolation", "isolate");
+            f.el.style.setProperty("overflow", "visible", "important");
+            f.el.style.setProperty("background", "transparent", "important");
+            f.el.style.setProperty("border-color", "transparent", "important");
+            f.el.style.setProperty("box-shadow", "none", "important");
+        }
+        f.grown = true;
+    }
+
+    // при перетаскивании меняемся плавно, а в кадрах Dock — сразу (плавность уже даёт пружина)
+    const transition = !smooth ? "none" : paint ? "top .18s, bottom .18s" : "translate .18s, scale .18s";
+    if (f.bg.style.transition !== transition) {
+        f.bg.style.setProperty("transition", transition, "important");
+        void f.bg.offsetHeight;
+    }
+
+    const height = paint ? 0 : f.height || 1;
+    const key = `${dTop.toFixed(1)}|${dBottom.toFixed(1)}|${height}`;
+    if (key === f.key) return;
+    f.key = key;
+
+    if (paint) {
+        f.bg.style.top = `${(dTop - paint.edges[0]).toFixed(1)}px`;
+        f.bg.style.bottom = `${(-dBottom - paint.edges[2]).toFixed(1)}px`;
+    } else {
+        f.el.style.setProperty("translate", `0 ${((dTop + dBottom) / 2).toFixed(1)}px`, "important");
+        f.el.style.setProperty("scale", `1 ${((height + dBottom - dTop) / height).toFixed(4)}`, "important");
+    }
+}
+
+// Вызывается из кадра Dock: фон повторяет края увеличенных иконок своей папки.
+function applyFolders(): void {
+    if (ghost) return; // во время перетаскивания фоном управляет stretchFolders
+    for (const f of folders) {
+        let top0 = Infinity, top1 = Infinity, bot0 = -Infinity, bot1 = -Infinity;
+        for (const cell of f.members) {
+            const st = dockMap.get(cell);
+            if (!st) continue;
+            const half = st.h / 2;
+            top0 = Math.min(top0, st.center - half);
+            bot0 = Math.max(bot0, st.center + half);
+            top1 = Math.min(top1, st.center + st.y + st.off - half * st.s);
+            bot1 = Math.max(bot1, st.center + st.y + st.off + half * st.s);
+        }
+        if (Number.isFinite(top0)) growFolder(f, top1 - top0, bot1 - bot0);
+    }
+}
+
+// ───────────────────────────── приближение в голосовом окне ─────────────────────────────
+//
+// Клик по участнику или демке: Discord меняет раскладку мгновенно, а мы плавно «довозим» плитку
+// со старого места и размера до нового (и так же обратно).
+
+const VOICE_TILE = '[class*="tileWrapper_"]';
+const VIDEO_TILE = "[data-selenium-video-tile]";
+let voiceRun = 0;
+
+function voiceTileOf(el: Element): HTMLElement | null {
+    return el.closest<HTMLElement>(VOICE_TILE) ?? el.closest<HTMLElement>(VIDEO_TILE);
+}
+
+// после клика React может пересоздать плитку — ищем самую большую с тем же участником
+function findVoiceTile(id: string | null, old: HTMLElement): HTMLElement | null {
+    if (old.isConnected) return old;
+    if (!id) return null;
+    let best: HTMLElement | null = null;
+    let area = 0;
+    document.querySelectorAll(`[data-selenium-video-tile="${CSS.escape(id)}"]`).forEach(v => {
+        const tile = voiceTileOf(v);
+        const r = tile?.getBoundingClientRect();
+        if (r && r.width * r.height > area) { best = tile; area = r.width * r.height; }
+    });
+    return best;
+}
+
+function onVoiceClick(e: MouseEvent): void {
+    if (!settings.store.voiceZoom || e.button !== 0 || !(e.target instanceof Element)) return;
+    const tile = voiceTileOf(e.target);
+    if (!tile) return;
+
+    const from = tile.getBoundingClientRect();
+    const id = (tile.matches(VIDEO_TILE) ? tile : tile.querySelector(VIDEO_TILE))?.getAttribute("data-selenium-video-tile") ?? null;
+    const run = ++voiceRun;
+    const started = performance.now();
+    let lastMeasure = 0;
+
+    const watch = () => {
+        if (run !== voiceRun) return;
+        const now = performance.now();
+        // Размер плитки проверяем 20 раз/с: этого достаточно для подхвата новой
+        // раскладки, но не заставляет браузер читать layout на каждом кадре.
+        if (now - lastMeasure >= 50) {
+            lastMeasure = now;
+            const el = findVoiceTile(id, tile);
+            const r = el?.getBoundingClientRect();
+            if (el && r?.width && r.height && (Math.abs(r.width - from.width) > 8 || Math.abs(r.height - from.height) > 8)) {
+                const start = `translate(${from.left - r.left}px, ${from.top - r.top}px) scale(${from.width / r.width}, ${from.height / r.height})`;
+                el.animate([
+                    { transformOrigin: "0 0", transform: start, zIndex: 10 },
+                    { transformOrigin: "0 0", transform: "translate(0px, 0px) scale(1, 1)", zIndex: 10 }
+                ], { duration: 320, easing: OPEN_EASE, composite: "add" });
+                return;
+            }
+        }
+        if (now - started < 600) requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
 }
 
 // ───────────────────────────── анимация при переключении страниц ─────────────────────────────
@@ -1403,9 +2815,16 @@ export default definePlugin({
 
         startParticles(getParticleSettings);
         startClickEffects(getClickSettings);
+        startServerDrag();
+        startFolderTools();
+        document.addEventListener("click", onVoiceClick, true);
     },
 
     stop() {
+        document.removeEventListener("click", onVoiceClick, true);
+        voiceRun++;
+        stopFolderTools();
+        stopServerDrag();
         stopParticles();
         stopClickEffects();
         FluxDispatcher.unsubscribe("CHANNEL_SELECT", onNavigate);
